@@ -1,4 +1,7 @@
-import {Integrations} from "./integrations";import {Plug} from "lucide-react";
+import { Suppliers } from "./suppliers";
+import { Store } from "lucide-react";
+import { Integrations } from "./integrations";
+import { Plug } from "lucide-react";
 import { useState, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider, QueryClient } from "@tanstack/react-query";
@@ -34,8 +37,19 @@ const menus = [
   { perm: "verify.read", id: "verify", name: "来源核对", icon: ScanLine },
   { id: "users", name: "账号管理", icon: Users, perm: "users.read" },
   { id: "roles", name: "角色权限", icon: Shield, perm: "roles.manage" },
+  {
+    id: "suppliers",
+    name: "供应商审核",
+    icon: Store,
+    perm: "suppliers.review",
+  },
   { id: "audit", name: "审计日志", icon: ScrollText, perm: "audit.read" },
-  { id: "integrations", name: "系统集成", icon: Plug, perm: "integrations.manage" },
+  {
+    id: "integrations",
+    name: "系统集成",
+    icon: Plug,
+    perm: "integrations.manage",
+  },
   { perm: "roles.manage", id: "components", name: "组件库", icon: Blocks },
 ];
 function usePreference(key: string) {
@@ -192,7 +206,11 @@ function App({ user }: { user: User }) {
           </div>
         </header>
         <main className="mx-auto max-w-7xl space-y-6 p-4 py-7 lg:p-9">
-          {page.id==="integrations"?<Integrations/>:["users", "roles", "audit"].includes(page.id) ? (
+          {page.id === "suppliers" ? (
+            <Suppliers user={user} review />
+          ) : page.id === "integrations" ? (
+            <Integrations />
+          ) : ["users", "roles", "audit"].includes(page.id) ? (
             <Management key={page.id} page={page.id} user={user} />
           ) : page.id === "components" ? (
             <Gallery />

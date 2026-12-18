@@ -272,6 +272,10 @@ func (a *app) handler() http.Handler {
 	m.HandleFunc("POST /api/integrations/{provider}", a.guard("integrations.manage", probeIntegration))
 	m.HandleFunc("GET /api/roles", a.guard("roles.manage", listRoles))
 	m.HandleFunc("POST /api/roles", a.guard("roles.manage", saveRole))
+	m.HandleFunc("GET /api/supplier", a.guard("", supplierList))
+	m.HandleFunc("POST /api/supplier", a.guard("", applySupplier))
+	m.HandleFunc("GET /api/suppliers", a.guard("suppliers.review", supplierList))
+	m.HandleFunc("POST /api/suppliers", a.guard("suppliers.review", reviewSupplier))
 	m.HandleFunc("GET /api/audit", a.guard("audit.read", history))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")

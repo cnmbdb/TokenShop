@@ -6,3 +6,6 @@ export * from "./skeleton";
 export * from "./table";
 export * from "./textarea";
 export * from "./controls";
+export * from "./alert-dialog"
+export * from "./tabs"
+export * from "./label"

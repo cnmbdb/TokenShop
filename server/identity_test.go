@@ -87,6 +87,38 @@ func TestIdentity(t *testing.T) {
 	call(memberCookie, "integrations/new-api", "{}", 403)
 	call(memberCookie, "users", `{"ID":2,"RoleID":2,"Enabled":true}`, 403)
 	admin := login(`{"Email":"owner@example.test","Password":"owner-test-pass"}`)
+	call(memberCookie, "suppliers", "", 403)
+	call(memberCookie, "suppliers", "{}", 403)
+	call(memberCookie, "supplier", `{"ID":1,"Name":"A","Description":"B"}`, 400)
+	apply := func(rev, want int) {
+		call(memberCookie, "supplier", fmt.Sprintf(`{"Name":"A","Description":"B","Revision":%d}`, rev), want)
+	}
+	apply(0, 204)
+	apply(0, 409)
+	if call(admin, "supplier", "", 200).Body.String() != "[]\n" {
+		t.Fatal("supplier data leaked")
+	}
+	var entries []supplier
+	if err := json.Unmarshal(call(admin, "suppliers", "", 200).Body.Bytes(), &entries); err != nil || len(entries) != 1 {
+		t.Fatal("missing application")
+	}
+	review := func(rev int, status, reason string, want int) {
+		call(admin, "suppliers", fmt.Sprintf(`{"ID":%d,"Revision":%d,"Status":"%s","Reason":"%s"}`, entries[0].ID, rev, status, reason), want)
+	}
+	review(1, "rejected", "", 400)
+	review(1, "rejected", "missing information", 204)
+	apply(2, 204)
+	review(1, "approved", "", 409)
+	review(3, "approved", "", 204)
+	call(memberCookie, "suppliers", "", 403)
+	apply(4, 409)
+	review(4, "suspended", "check", 204)
+	apply(5, 409)
+	review(5, "approved", "", 204)
+	var count int
+	if err := scoped.QueryRow("select count(*) from supplier_history").Scan(&count); err != nil || count != 6 {
+		t.Fatal("history mismatch")
+	}
 	call(admin, "users", `{"ID":1,"RoleID":1,"Enabled":false}`, 403)
 	call(admin, "roles", `{"ID":2,"Name":"bad","Permissions":["users.read"]}`, 403)
 	call(admin, "roles", `{"Name":"bad","Permissions":["roles.manage"]}`, 400)

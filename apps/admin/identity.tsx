@@ -1,3 +1,4 @@
+import { Suppliers } from "./suppliers";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { useQuery, useQueryClient, useMutation } from "@tanstack/react-query";
 import { Layers, UserRound, Plus, LogOut } from "lucide-react";
@@ -40,7 +41,8 @@ const grants: Record<string, string> = {
   "audit.read": "查看审计日志",
   "users.manage": "管理账号",
   "roles.manage": "管理角色",
-  "integrations.manage":"系统集成",
+  "integrations.manage": "系统集成",
+  "suppliers.review": "供应商审核",
 };
 export async function api<T>(path: string, body?: unknown): Promise<T> {
   const response = await fetch(
@@ -241,11 +243,12 @@ export function Session({ children }: { children: (u: User) => ReactNode }) {
         <Card className="p-6">
           <h1 className="text-xl font-bold">TokenShop · 会员账号</h1>
           <p className="break-all">{q.data.Email}</p>
-          <p>当前账号没有后台权限。如需访问，请联系管理员。</p>
+
           <div className="flex items-center gap-2">
             <Account user={q.data} />
             账号设置与退出
           </div>
+          <Suppliers user={q.data} />
         </Card>
       </main>
     );
