@@ -2,9 +2,7 @@ package main
 
 import (
 	"encoding/json"
-	"log"
 	"net/http"
-	"time"
 )
 
 type Trace struct {
@@ -47,10 +45,4 @@ func preview(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]any{"expected": expected, "actual": actual, "status": verify(expected, actual)})
-}
-func main() {
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/demo/verify", preview)
-	s := http.Server{Addr: "127.0.0.1:8080", Handler: mux, ReadHeaderTimeout: 5 * time.Second}
-	log.Fatal(s.ListenAndServe())
 }

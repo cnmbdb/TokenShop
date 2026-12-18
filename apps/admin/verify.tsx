@@ -1,3 +1,4 @@
+import { api } from "./identity";
 const scenarios = {
   normal: "正常调用",
   "wrong-account": "账号错派",
@@ -103,9 +104,7 @@ export function Verify({ overview }: { overview: boolean }) {
       retry: false,
       staleTime: 30000,
       queryFn: async (): Promise<Result> => {
-        const res = await fetch("/api/demo/verify?scenario=" + id);
-        if (!res.ok) throw Error();
-        return res.json();
+        return api<Result>("demo/verify?scenario=" + id);
       },
     })),
   });

@@ -4,19 +4,45 @@ AI 算力供应、会员调用与收益对账平台。Sub2API 与 New API 使用
 
 main 保存稳定版本，dev 用于日常开发。
 
-## 本地运行来源核对演示
+## 开发环境
 
-使用 Go 1.23+ 和 Node.js 22.12+，分别在两个终端执行以下命令。
+使用 PostgreSQL 16、Go 1.23.12+、Node.js 22.12+。以下 Bash 命令在仓库根目录执行。首次运行时生成本地数据库口令，后续复用已忽略的 .env 文件。已有数据库可直接设置 DATABASE_URL，跳过 Compose。
 
-```sh
-cd server && go test ./... && go run .
+```bash
+(umask 077; test -f .env || echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)" > .env)
+source .env
+docker compose up -d --wait postgres
+export DATABASE_URL="postgres://tokenshop:${POSTGRES_PASSWORD}@127.0.0.1:5432/tokenshop?sslmode=disable"
+export APP_ORIGIN=http://127.0.0.1:5173
+cd server
+go test ./...
 ```
 
-```sh
-cd apps/admin && npm ci && npm run dev
+首次启动前，在同一终端初始化超级管理员。替换下面的邮箱，使用至少 12 个字符、最多 256 字节的独立密码。初始化仅在尚无超级管理员时允许，不会升级已有会员。密码从标准输入读取。数据库版本迁移在初始化和启动时自动运行。
+
+```bash
+read -rs -p 'Admin password: ' ADMIN_PASSWORD; echo
+printf '%s\n' "$ADMIN_PASSWORD" | go run . bootstrap owner@example.com
+unset ADMIN_PASSWORD
 ```
 
-打开 Vite 输出的本地地址。管理端使用 React、TanStack Query 和 shadcn/ui Card。运行 npm run build 可检查类型并构建。
+确认初始化成功后，在 server 目录执行 `go run .`。另开终端从仓库根目录运行前端。
+
+```bash
+cd apps/admin && npm ci && npm run dev -- --host 127.0.0.1 --strictPort
+```
+
+访问 http://127.0.0.1:5173 。前端构建使用 `npm run build`。数据库集成测试需另设 TEST_DATABASE_URL，使用专用测试库的 lib/pq 键值格式连接串，并允许创建测试 schema。执行 `go test -count=1 -v ./...`。未设置时会跳过集成测试。
+
+## 账号与权限
+
+公开注册默认仅创建普通会员，可登录、改密和退出。注册邮箱目前仅作登录标识，尚未验证邮箱归属。授予管理权限前必须独立核实身份。内置运营专员可查看工作台及来源核对。超级管理员可创建账号、编辑其他账号、停用、撤销会话、分配角色。禁止修改自己的角色和状态。每人一个角色，自定义角色可组合来源核对、查看账号、查看审计日志三项权限。修改角色或账号会撤销受影响用户的全部会话。
+
+- `#/users` 账号管理，支持搜索邮箱和角色。
+- `#/roles` 角色权限，内置角色只读，分配中的角色不能删除。
+- `#/audit` 最近 100 条成功登录、改密和管理操作。
+- Argon2id 密码哈希，随机会话凭证仅保存摘要，12 小时到期。写请求检查 Origin 和 JSON 类型。非本地部署需 HTTPS 同源反代 /api，APP_ORIGIN 填精确来源，不带尾部斜杠。
+- 开发默认按直接连接 IP 限制登录与注册合计每 10 分钟 100 次，同一邮箱每种操作 10 次。反代后会共享代理地址额度，正式上线前需配置可信代理和入口限流。上线前另需完成邮箱验证、找回密码及管理员多因素认证。
 
 当前仅比较模拟的派单计量记录和回执。真实接入前需验证跨系统请求编号、渠道限制、实际来源和用量口径。未接入钱包或分润，禁止用于真实结算。
 
@@ -26,4 +52,4 @@ cd apps/admin && npm ci && npm run dev
 - `#/verify` 按场景和状态筛选，打开详情核对派单与回执。
 - `#/components` 交互预览。主题、侧栏折叠偏好按浏览器保存。
 
-新增页面时在 apps/admin/main.tsx 的 routes 中登记导航，并在主内容区挂载页面。通用组件统一从 components/ui 导入。Button、Card、Table、Input、Textarea、Skeleton、Separator 基于 shadcn/ui New York；Panel 通过 side 属性切换对话框与左右抽屉。Switch 统一使用绿色启用态。主题变量集中在 style.css。页面优先使用语义色和 PageTitle，表格窄屏保留主要字段与详情入口。
+新增页面时在 apps/admin/main.tsx 的 menus 中登记导航，并在主内容区挂载页面。通用组件统一从 components/ui 导入。Button、Card、Table、Input、Textarea、Skeleton、Separator 基于 shadcn/ui New York；Panel 通过 side 属性切换对话框与左右抽屉。Switch 统一使用绿色启用态。主题变量集中在 style.css。页面优先使用语义色和 PageTitle，表格窄屏保留主要字段与详情入口。

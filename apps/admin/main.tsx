@@ -12,7 +12,9 @@ import {
   ScanLine,
   LayoutDashboard,
   Settings2,
-  FlaskConical,
+  Users,
+  Shield,
+  ScrollText,
 } from "lucide-react";
 import { Panel, Button, Separator, Switch } from "./components/ui";
 import { Verify } from "./verify";
@@ -20,10 +22,19 @@ import { Gallery } from "./gallery";
 import { cn } from "./utils";
 import "./style.css";
 
-const routes = [
-  { id: "overview", name: "工作台", icon: LayoutDashboard },
-  { id: "verify", name: "来源核对", icon: ScanLine },
-  { id: "components", name: "组件库", icon: Blocks },
+import { Session, Account, Management, type User } from "./identity";
+const menus = [
+  {
+    perm: "verify.read",
+    id: "overview",
+    name: "工作台",
+    icon: LayoutDashboard,
+  },
+  { perm: "verify.read", id: "verify", name: "来源核对", icon: ScanLine },
+  { id: "users", name: "账号管理", icon: Users, perm: "users.read" },
+  { id: "roles", name: "角色权限", icon: Shield, perm: "roles.manage" },
+  { id: "audit", name: "审计日志", icon: ScrollText, perm: "audit.read" },
+  { perm: "roles.manage", id: "components", name: "组件库", icon: Blocks },
 ];
 function usePreference(key: string) {
   const [value, set] = useState(
@@ -35,7 +46,8 @@ function usePreference(key: string) {
   );
   return [value, set] as const;
 }
-function App() {
+function App({ user }: { user: User }) {
+  const routes = menus.filter((m) => user.Permissions.includes(m.perm));
   const [hash, setHash] = useState(location.hash);
   const page = routes.find((r) => "#/" + r.id === hash) ?? routes[0];
   const [dark, setDark] = usePreference("dark");
@@ -58,8 +70,8 @@ function App() {
       <nav aria-label="主导航" className="space-y-1">
         {routes.map(({ id, name, icon: Icon }, i) => (
           <div key={id}>
-            {i === 2 && <Separator className="my-5" />}
-            {!compact && i !== 1 && (
+            {id === "components" && <Separator className="my-5" />}
+            {!compact && (i === 0 || id === "components") && (
               <div className="mb-3 px-3 text-xs text-muted-foreground">
                 {i ? "开发工具" : "平台管理"}
               </div>
@@ -100,10 +112,10 @@ function App() {
         <div className="flex-1 px-3 py-7">{nav(small)}</div>
         <div
           className="flex items-center gap-3 border-t p-5 text-muted-foreground"
-          title="模拟环境"
+          title={user.Email}
         >
-          <FlaskConical size={19} />
-          {!small && <span>模拟环境</span>}
+          <Account user={user} />
+          {!small && <span className="truncate">{user.Role}</span>}
         </div>
       </aside>
       <div className="min-w-0 flex-1">
@@ -145,7 +157,7 @@ function App() {
           <strong>{page.name}</strong>
           <div className="ml-auto flex items-center gap-1">
             <span className="text-xs text-muted-foreground md:hidden">
-              模拟环境
+              <Account user={user} />
             </span>
             <Button
               variant="ghost"
@@ -178,7 +190,9 @@ function App() {
           </div>
         </header>
         <main className="mx-auto max-w-7xl space-y-6 p-4 py-7 lg:p-9">
-          {page.id === "components" ? (
+          {["users", "roles", "audit"].includes(page.id) ? (
+            <Management key={page.id} page={page.id} user={user} />
+          ) : page.id === "components" ? (
             <Gallery />
           ) : (
             <Verify key={page.id} overview={page.id === "overview"} />
@@ -190,6 +204,6 @@ function App() {
 }
 createRoot(document.getElementById("root")!).render(
   <QueryClientProvider client={new QueryClient()}>
-    <App />
+    <Session>{(user) => <App key={user.ID} user={user} />}</Session>
   </QueryClientProvider>,
 );
