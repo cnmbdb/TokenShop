@@ -53,3 +53,14 @@ cd apps/admin && npm ci && npm run dev -- --host 127.0.0.1 --strictPort
 - `#/components` 交互预览。主题、侧栏折叠偏好按浏览器保存。
 
 新增页面时在 apps/admin/main.tsx 的 menus 中登记导航，并在主内容区挂载页面。通用组件统一从 components/ui 导入。Button、Card、Table、Input、Textarea、Skeleton、Separator 基于 shadcn/ui New York；Panel 通过 side 属性切换对话框与左右抽屉。Switch 统一使用绿色启用态。主题变量集中在 style.css。页面优先使用语义色和 PageTitle，表格窄屏保留主要字段与详情入口。
+
+## 系统集成
+
+超级管理员登录后打开 `#/integrations`。将以下变量注入 Go 服务环境并重启。地址使用服务根地址，不带 /api。使用 HTTPS 或隔离的内部网络。不要将管理凭证写入前端或提交至仓库。
+
+| 服务 | 地址 | 鉴权 |
+| --- | --- | --- |
+| Sub2API | SUB2API_URL | SUB2API_ADMIN_API_KEY |
+| New API | NEW_API_URL | NEW_API_USER_ID 和 NEW_API_ACCESS_TOKEN（不带 Bearer 前缀） |
+
+点击测试连接会记录审计事件，分别读取分组或渠道。超时 5 秒，不跟随重定向。成功仅代表对应读取接口通过检查，实际派单和用量归属仍需独立验证。

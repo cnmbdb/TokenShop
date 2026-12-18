@@ -40,6 +40,7 @@ const grants: Record<string, string> = {
   "audit.read": "查看审计日志",
   "users.manage": "管理账号",
   "roles.manage": "管理角色",
+  "integrations.manage":"系统集成",
 };
 export async function api<T>(path: string, body?: unknown): Promise<T> {
   const response = await fetch(
