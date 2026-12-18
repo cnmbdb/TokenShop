@@ -239,9 +239,9 @@ export function Session({ children }: { children: (u: User) => ReactNode }) {
   if (!q.data) return <Auth />;
   if (!q.data.Permissions.length)
     return (
-      <main className="mx-auto max-w-lg p-6">
+      <main className="mx-auto max-w-6xl p-4 sm:p-6">
         <Card className="p-6">
-          <h1 className="text-xl font-bold">TokenShop · 会员账号</h1>
+          <h1 className="text-xl font-bold">TokenShop · 会员中心</h1>
           <p className="break-all">{q.data.Email}</p>
 
           <div className="flex items-center gap-2">

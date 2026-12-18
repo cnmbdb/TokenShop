@@ -109,10 +109,59 @@ func TestIdentity(t *testing.T) {
 	review(1, "rejected", "missing information", 204)
 	apply(2, 204)
 	review(1, "approved", "", 409)
+	call(memberCookie, "center", "", 403)
 	review(3, "approved", "", 204)
+	// Keep the mock scoped to this test so live upstream checks still use their real configuration.
+	t.Run("ResourceOAuth", func(t *testing.T) {
+		mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("x-api-key") != "test-key" {
+				t.Error("missing key")
+			}
+			switch r.URL.Path {
+			case "/api/v1/admin/openai/generate-auth-url":
+				fmt.Fprint(w, `{"code":0,"data":{"auth_url":"https://auth.openai.com/oauth/authorize?state=nonce&redirect_uri=https%3A%2F%2Ftest.example%2F","session_id":"private"}}`)
+			case "/api/v1/admin/openai/create-from-oauth":
+				var input struct {
+					Session string  `json:"session_id"`
+					Group   []int64 `json:"group_ids"`
+					State   string
+				}
+				if json.NewDecoder(r.Body).Decode(&input) != nil || input.Session != "private" || len(input.Group) != 1 || input.Group[0] != 77 || input.State != "nonce" {
+					t.Error("wrong binding")
+				}
+				fmt.Fprint(w, `{"code":0,"data":{"id":51,"platform":"openai","credentials":{"token":"hidden"}}}`)
+			default:
+				t.Error("unexpected path")
+			}
+		}))
+		defer mock.Close()
+		t.Setenv("SUB2API_URL", mock.URL)
+		t.Setenv("SUB2API_ADMIN_API_KEY", "test-key")
+		t.Setenv("SUB2API_OAUTH_GROUP_ID", "77")
+		start := call(memberCookie, "center/start", `{"Name":"source"}`, 200)
+		if strings.Contains(start.Body.String(), "private") {
+			t.Fatal("leak")
+		}
+		callback := `{"Code":"code","State":"nonce"}`
+		call(login(credentials), "center/finish", callback, 409)
+		call(memberCookie, "center/finish", callback, 204)
+		call(memberCookie, "center/finish", callback, 409)
+		call(memberCookie, "center/enable", `{"ID":1}`, 204)
+		call(memberCookie, "center/pause", `{"ID":1}`, 204)
+		_, err := scoped.Exec(`INSERT INTO supplier_earnings SELECT 'first',owner_id,id,1.230001,'pending',now() FROM supplier_resources UNION ALL SELECT 'refund',owner_id,id,-0.03,'settled',now()-interval '1 day' FROM supplier_resources`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var v summary
+		if err = json.Unmarshal(call(memberCookie, "center", "", 200).Body.Bytes(), &v); err != nil || v.Today != "1.230001" || v.Yesterday != "-0.030000" || v.Total != "1.200001" || len(v.Accounts) != 1 || v.Accounts[0].Status != "paused" {
+			t.Fatalf("unexpected: %+v %v", v, err)
+		}
+	})
+
 	call(memberCookie, "suppliers", "", 403)
 	apply(4, 409)
 	review(4, "suspended", "check", 204)
+	call(memberCookie, "center/enable", `{"ID":1}`, 403)
 	apply(5, 409)
 	review(5, "approved", "", 204)
 	var count int

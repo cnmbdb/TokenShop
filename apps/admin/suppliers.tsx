@@ -1,3 +1,4 @@
+import { SupplierCenter } from "./supplier-center";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { useState } from "react";
 import { api, type User } from "./identity";
@@ -61,6 +62,8 @@ export function Suppliers({
     },
   });
   const mine = list.data?.[0];
+  if (!review && mine?.Status === "approved" && !list.isError)
+    return <SupplierCenter id={user.ID} name={mine.Name} />;
   const visible = list.data?.filter(
     (item) => !filter || item.Status === filter,
   );
@@ -139,9 +142,6 @@ export function Suppliers({
               </p>
               <p className="whitespace-pre-wrap">{v.Description}</p>
               {v.Reason && <p>审核反馈：{v.Reason}</p>}
-              {!review && v.Status === "approved" && (
-                <p>入驻已通过。算力账号接入尚未开放。</p>
-              )}
               {review && v.ID !== user.ID && v.Status !== "rejected" && (
                 <Review v={v} busy={submit.isPending} save={submit.mutate} />
               )}

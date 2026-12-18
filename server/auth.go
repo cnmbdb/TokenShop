@@ -272,6 +272,8 @@ func (a *app) handler() http.Handler {
 	m.HandleFunc("POST /api/integrations/{provider}", a.guard("integrations.manage", probeIntegration))
 	m.HandleFunc("GET /api/roles", a.guard("roles.manage", listRoles))
 	m.HandleFunc("POST /api/roles", a.guard("roles.manage", saveRole))
+	m.HandleFunc("GET /api/center", a.guard("", a.center))
+	m.HandleFunc("POST /api/center/{action}", a.guard("", a.resources))
 	m.HandleFunc("GET /api/supplier", a.guard("", supplierList))
 	m.HandleFunc("POST /api/supplier", a.guard("", applySupplier))
 	m.HandleFunc("GET /api/suppliers", a.guard("suppliers.review", supplierList))

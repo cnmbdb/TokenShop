@@ -76,3 +76,15 @@ Sub2API 0.2.30 可在未设置 SUB2API_ADMIN_API_KEY 时通过 SUB2API_ADMIN_JWT
 ## 供应商入驻
 
 普通会员登录后填写供应说明，超级管理员在 #/suppliers 审核。驳回可修改重提，通过后可暂停或恢复。每次变更保留快照，旧版本提交返回 409。供应商状态独立于后台角色。使用 TestIdentity 验证入驻和权限隔离。
+
+## 供应商中心
+
+审核通过的普通会员可查看自己的收益和算力账号。收益按上海时间统计，supplier_earnings 每笔事件使用唯一 event_id，金额单位 USD，最多六位小数。退款使用负数冲减。此模块只读账本，尚无生产分润写入器。
+
+### OpenAI OAuth 联调
+
+默认关闭。仅在上游允许该用途且 OAuth 客户端已获准使用 APP_ORIGIN 加根路径 / 作为回调时，配置 HTTPS APP_ORIGIN、SUB2API_URL、管理凭证和 SUB2API_OAUTH_GROUP_ID。凭证需允许生成授权链接和通过 OAuth 创建账号。分组必须是专供入驻的隔离组，禁止向客户开放，不应接入生产路由。不要记录根路径回调查询串。
+
+供应商在原浏览器登录后发起授权。Sub2API 处理 PKCE 和令牌交换。TokenShop 校验供应商、登录会话、分组和十分钟有效的一次性 state。创建的账号在 TokenShop 默认暂停。开关只改变本地状态，不控制上游调度或撤销授权。待核对时请按 tokenshop-会员编号-资源编号 在上游核实，避免重复授权。不要将用户令牌写入 TokenShop。
+
+使用 TestIdentity/ResourceOAuth 和专用 PostgreSQL 测试库验证模拟回调。此测试不代表真实服务商接受回调地址。Claude 和 Gemini 尚未开放。
