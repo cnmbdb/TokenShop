@@ -1,8 +1,62 @@
 @import "tailwindcss";
-@theme {
-  --color-card: white;
-  --color-card-foreground: #171717;
+@custom-variant dark (&:where(.dark,.dark *));
+:root {
+  --base: #ffffff;
+  --ink: #17212d;
+  --soft: #f4f6f9;
+  --sub: #626e7e;
+  --line: #e2e6eb;
+  --brand: #5144d8;
+  --highlight: #eeecff;
 }
-* {
-  border-color: #e4e4e7;
+.dark {
+  color-scheme: dark;
+  --base: #191b23;
+  --ink: #f2f4fa;
+  --soft: #111319;
+  --sub: #abb3c5;
+  --line: #323641;
+  --brand: #6861e8;
+  --highlight: #312e54;
+}
+@theme inline {
+  --color-background: var(--base);
+  --color-foreground: var(--ink);
+  --color-card: var(--base);
+  --color-card-foreground: var(--ink);
+  --color-muted: var(--soft);
+  --color-muted-foreground: var(--sub);
+  --color-secondary: var(--soft);
+  --color-secondary-foreground: var(--ink);
+  --color-accent: var(--highlight);
+  --color-accent-foreground: var(--ink);
+  --color-border: var(--line);
+  --color-input: var(--line);
+  --color-ring: #918afa;
+  --color-primary: var(--brand);
+  --color-primary-foreground: white;
+  --color-destructive: #d13252;
+}
+@layer base {
+  * {
+    @apply border-border;
+  }
+  body {
+    @apply bg-muted text-foreground text-sm antialiased;
+    font-family: Inter, system-ui, "PingFang SC", "Microsoft Yahei", sans-serif;
+  }
+  button:enabled,
+  select {
+    cursor: pointer;
+  }
+  :focus-visible {
+    outline: 2px solid var(--brand);
+    outline-offset: 2px;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    * {
+      animation: none !important;
+      transition: none !important;
+    }
+  }
 }

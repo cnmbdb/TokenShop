@@ -1,121 +1,191 @@
-import React, { useState } from "react";
+import { useState, useEffect } from "react";
 import { createRoot } from "react-dom/client";
+import { QueryClientProvider, QueryClient } from "@tanstack/react-query";
 import {
-  QueryClient,
-  QueryClientProvider,
-  useQuery,
-} from "@tanstack/react-query";
-import { Card, CardContent } from "./card";
+  Layers,
+  PanelLeft,
+  Menu,
+  Moon,
+  Sun,
+  ChevronRight,
+  Blocks,
+  ScanLine,
+  LayoutDashboard,
+  Settings2,
+  FlaskConical,
+} from "lucide-react";
+import { Panel, Button, Separator, Switch } from "./components/ui";
+import { Verify } from "./verify";
+import { Gallery } from "./gallery";
+import { cn } from "./utils";
 import "./style.css";
 
-const scenarios = {
-  normal: "正常调用",
-  "wrong-account": "账号错派",
-  "wrong-channel": "渠道错派",
-  usage: "用量差异",
-  missing: "回执缺失",
-};
-const labels = {
-  Request: "请求编号",
-  Model: "模型",
-  Account: "来源账号",
-  Group: "Sub2API 分组",
-  Channel: "New API 渠道",
-  Input: "输入 Token",
-  Output: "输出 Token",
-};
-const messages = {
-  matched: "核对一致",
-  pending: "等待回执，暂停分润",
-  mismatch: "存在差异，暂停分润",
-  invalid: "派单记录无效",
-};
-type Trace = Record<keyof typeof labels, string | number>;
-type Result = { expected: Trace; actual: Trace; status: keyof typeof messages };
-
+const routes = [
+  { id: "overview", name: "工作台", icon: LayoutDashboard },
+  { id: "verify", name: "来源核对", icon: ScanLine },
+  { id: "components", name: "组件库", icon: Blocks },
+];
+function usePreference(key: string) {
+  const [value, set] = useState(
+    () => localStorage.getItem("ts:" + key) === "true",
+  );
+  useEffect(
+    () => localStorage.setItem("ts:" + key, String(value)),
+    [key, value],
+  );
+  return [value, set] as const;
+}
 function App() {
-  const [scenario, set] = useState("normal");
-  const { data, isError, refetch } = useQuery<Result>({
-    queryKey: ["verify", scenario],
-    retry: false,
-    queryFn: async () => {
-      const res = await fetch("/api/demo/verify?scenario=" + scenario);
-      if (!res.ok) throw Error();
-      return res.json();
-    },
-  });
-  return (
-    <main className="mx-auto max-w-3xl px-4 py-10 text-zinc-900">
-      <header className="flex justify-between border-b pb-5">
-        <strong>TokenShop / 运营后台</strong>
-        <span className="text-sm text-amber-700">模拟环境</span>
-      </header>
-      <h1 className="mt-10 text-3xl font-semibold">来源核对</h1>
-      <p className="my-3 text-sm text-zinc-500">
-        切换测试场景，检查派单与回执是否一致。模拟数据不会触发扣款或分润。
-      </p>
-      <div className="my-6 flex flex-wrap gap-2">
-        {Object.entries(scenarios).map(([id, title]) => (
-          <button
-            key={id}
-            onClick={() => set(id)}
-            aria-pressed={scenario === id}
-            className="cursor-pointer rounded-lg border px-3 py-2 text-sm aria-pressed:bg-zinc-900 aria-pressed:text-white"
-          >
-            {title}
-          </button>
+  const [hash, setHash] = useState(location.hash);
+  const page = routes.find((r) => "#/" + r.id === hash) ?? routes[0];
+  const [dark, setDark] = usePreference("dark");
+  const [small, setSmall] = usePreference("collapsed");
+  const [mobile, setMobile] = useState(false);
+  useEffect(() => {
+    document.documentElement.classList.toggle("dark", dark);
+  }, [dark]);
+  useEffect(() => {
+    document.title = page.name + " · TokenShop";
+    window.scrollTo(0, 0);
+  }, [page]);
+  useEffect(() => {
+    const change = () => setHash(location.hash);
+    window.addEventListener("hashchange", change);
+    return () => window.removeEventListener("hashchange", change);
+  }, []);
+  function nav(compact = false) {
+    return (
+      <nav aria-label="主导航" className="space-y-1">
+        {routes.map(({ id, name, icon: Icon }, i) => (
+          <div key={id}>
+            {i === 2 && <Separator className="my-5" />}
+            {!compact && i !== 1 && (
+              <div className="mb-3 px-3 text-xs text-muted-foreground">
+                {i ? "开发工具" : "平台管理"}
+              </div>
+            )}
+            <a
+              title={name}
+              aria-label={name}
+              aria-current={page.id === id ? "page" : undefined}
+              href={"#/" + id}
+              onClick={() => setMobile(false)}
+              className={cn(
+                "flex h-11 items-center gap-3 rounded-lg px-3 font-medium text-muted-foreground hover:bg-muted aria-[current]:bg-accent aria-[current]:text-indigo-700 dark:aria-[current]:text-indigo-200",
+                compact && "justify-center",
+              )}
+            >
+              <Icon size={18} />
+              {!compact && name}
+            </a>
+          </div>
         ))}
-      </div>
-      <Card>
-        <CardContent aria-live="polite">
-          {isError ? (
-            <button onClick={() => refetch()}>
-              无法连接核对服务，点击重试
-            </button>
-          ) : !data ? (
-            "核对中…"
-          ) : (
-            <>
-              <strong
-                className={
-                  data.status === "matched"
-                    ? "text-emerald-700"
-                    : "text-amber-700"
-                }
+      </nav>
+    );
+  }
+  return (
+    <div className="flex min-h-dvh">
+      <aside
+        className={cn(
+          "sticky top-0 hidden h-dvh shrink-0 flex-col overflow-y-auto border-r bg-card md:flex",
+          small ? "w-18" : "w-56",
+        )}
+      >
+        <div className="flex h-16 shrink-0 items-center gap-2.5 border-b px-5 text-xl font-bold tracking-tight">
+          <span className="rounded-lg bg-primary p-1.5 text-white">
+            <Layers size={20} />
+          </span>
+          {!small && "TokenShop"}
+        </div>
+        <div className="flex-1 px-3 py-7">{nav(small)}</div>
+        <div
+          className="flex items-center gap-3 border-t p-5 text-muted-foreground"
+          title="模拟环境"
+        >
+          <FlaskConical size={19} />
+          {!small && <span>模拟环境</span>}
+        </div>
+      </aside>
+      <div className="min-w-0 flex-1">
+        <header className="sticky top-0 z-20 flex h-16 items-center gap-2 border-b bg-card px-4 md:px-7">
+          <Button
+            aria-label={small ? "展开侧栏" : "收起侧栏"}
+            size="icon"
+            variant="ghost"
+            className="hidden md:inline-flex"
+            onClick={() => setSmall(!small)}
+          >
+            <PanelLeft />
+          </Button>
+          <Panel
+            open={mobile}
+            onOpenChange={setMobile}
+            title="TokenShop"
+            side="left"
+            trigger={
+              <Button
+                size="icon"
+                variant="ghost"
+                aria-label="打开导航"
+                className="md:hidden"
               >
-                {messages[data.status]}
-              </strong>
-              <table className="mt-4 w-full text-left text-sm">
-                <thead>
-                  <tr>
-                    <th>字段</th>
-                    <th>派单及计量</th>
-                    <th>上游回执</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(Object.keys(labels) as (keyof Trace)[]).map((k) => (
-                    <tr key={k} className="border-t">
-                      <td className="py-3 text-zinc-500">{labels[k]}</td>
-                      <td>{data.expected[k]}</td>
-                      <td
-                        className={
-                          data.actual[k] !== data.expected[k]
-                            ? "font-semibold text-rose-700"
-                            : ""
-                        }
-                      >
-                        {data.status === "pending" ? "—" : data.actual[k]}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </>
+                <Menu />
+              </Button>
+            }
+          >
+            {nav()}
+          </Panel>
+          <span className="hidden text-muted-foreground sm:inline">
+            管理后台
+          </span>
+          <ChevronRight
+            className="hidden text-muted-foreground sm:inline"
+            size={15}
+          />
+          <strong>{page.name}</strong>
+          <div className="ml-auto flex items-center gap-1">
+            <span className="text-xs text-muted-foreground md:hidden">
+              模拟环境
+            </span>
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label="切换主题"
+              onClick={() => setDark(!dark)}
+            >
+              {dark ? <Sun /> : <Moon />}
+            </Button>
+            <Panel
+              title="界面偏好"
+              trigger={
+                <Button variant="ghost" size="icon" aria-label="界面偏好">
+                  <Settings2 />
+                </Button>
+              }
+            >
+              <label className="flex justify-between">
+                深色模式
+                <Switch checked={dark} onCheckedChange={setDark} />
+              </label>
+              <label className="mt-5 hidden justify-between md:flex">
+                折叠侧栏
+                <Switch checked={small} onCheckedChange={setSmall} />
+              </label>
+              <p className="mt-5 text-xs text-muted-foreground">
+                偏好设置仅保存在当前浏览器。
+              </p>
+            </Panel>
+          </div>
+        </header>
+        <main className="mx-auto max-w-7xl space-y-6 p-4 py-7 lg:p-9">
+          {page.id === "components" ? (
+            <Gallery />
+          ) : (
+            <Verify key={page.id} overview={page.id === "overview"} />
           )}
-        </CardContent>
-      </Card>
-    </main>
+        </main>
+      </div>
+    </div>
   );
 }
 createRoot(document.getElementById("root")!).render(
