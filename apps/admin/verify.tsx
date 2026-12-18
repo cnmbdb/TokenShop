@@ -28,7 +28,6 @@ import { useQueries } from "@tanstack/react-query";
 import {
   RefreshCw,
   ArrowUpRight,
-  Search,
   Layers,
   CheckCircle2,
   Clock3,
@@ -37,7 +36,7 @@ import {
 import {
   Button,
   Card,
-  Input,
+  SearchField, SelectField, Notice,
   Badge,
   PageTitle,
   Panel,
@@ -134,6 +133,11 @@ export function Verify({ overview }: { overview: boolean }) {
           </Button>
         }
       />
+      {overview && rows.some(({ status }) => status === "error") && (
+        <Notice title="有场景暂未完成核对" error retry={() => results.forEach((r) => { if (r.isError) void r.refetch(); })}>
+          可重试失败的场景，不影响已经返回的记录。
+        </Notice>
+      )}
       {overview && (
         <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
           {(["all", "matched", "mismatch", "pending"] as const).map((id) => {
@@ -166,31 +170,11 @@ export function Verify({ overview }: { overview: boolean }) {
             </Button>
           ) : (
             <div className="flex flex-wrap gap-2">
-              <label className="relative">
-                <Search
-                  className="absolute top-2.5 left-3 text-muted-foreground"
-                  size={16}
-                />
-                <Input
-                  className="pl-9"
-                  aria-label="搜索场景"
-                  placeholder="搜索场景"
-                  value={search}
-                  onChange={(e) => set(e.target.value)}
-                />
-              </label>
-              <select
-                className="rounded-md border bg-card px-3 py-2"
-                aria-label="核对状态"
-                value={filter}
-                onChange={(e) => choose(e.target.value as Status)}
-              >
-                {Object.entries(states).map(([id, [label]]) => (
-                  <option key={id} value={id}>
-                    {label}
-                  </option>
-                ))}
-              </select>
+              <SearchField aria-label="搜索场景" placeholder="搜索场景" value={search}
+                onChange={(e) => set(e.target.value)} onClear={() => set("")} />
+              <SelectField label="核对状态" value={filter} onValueChange={(v) => choose(v as Status)}
+                items={Object.entries(states).map(([value, [label]]) => ({ value, label }))} />
+
             </div>
           )}
         </div>
@@ -269,18 +253,9 @@ export function Verify({ overview }: { overview: boolean }) {
           </TableBody>
         </Table>
         {!filtered.length && (
-          <Empty>
-            没有符合条件的场景
-            <Button
-              variant="outline"
-              onClick={() => {
-                choose("all");
-                set("");
-              }}
-            >
-              清除筛选
-            </Button>
-          </Empty>
+          <Empty description="可以更换关键词或核对状态。" action={
+            <Button variant="outline" onClick={() => { choose("all"); set(""); }}>清除筛选</Button>
+          }>没有符合条件的场景</Empty>
         )}
       </Card>
     </>

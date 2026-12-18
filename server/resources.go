@@ -48,9 +48,9 @@ func (a *app) center(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u User)
 	if !approved(w, tx, u) {
 		return
 	}
-	v := summary{Providers: map[string]bool{}, Enabled: a.enabled() && ready("openai"), Accounts: []resource{}}
+	v := summary{Providers: map[string]bool{}, Enabled: a.enabled(), Accounts: []resource{}}
 	for p := range providers {
-		v.Providers[p] = a.enabled() && ready(p)
+		v.Providers[p] = a.enabled()
 	}
 	e := tx.QueryRow(`WITH entries AS (SELECT amount,status,(now() AT TIME ZONE 'Asia/Shanghai')::date-(earned_at AT TIME ZONE 'Asia/Shanghai')::date AS days FROM supplier_earnings WHERE owner_id=$1 AND earned_at<=now())
  SELECT coalesce(sum(amount) FILTER(WHERE days=0),0),coalesce(sum(amount) FILTER(WHERE days=1),0),
@@ -124,7 +124,13 @@ func (a *app) resources(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u Us
 	}
 	var in struct {
 		ID                          int64
-		Name, Code, State, Provider string
+		Name, Remark, Code, State, Provider string
+		AccountType, AuthMethod, ProxyURL, UpstreamID, ExpiresAt, CustomRelayURL, Groups string
+		Concurrency, LoadFactor, Priority, BillingMultiplier float64
+		AutoPauseOnExpiry, TemporaryUnavailable, InterceptWarmup, TLSFingerprint, SessionMasking, CacheTTLOverride bool
+		Quota5h, QuotaSession, QuotaRPM, QuotaUserRate bool
+		UserRateMode string
+		Credentials                 json.RawMessage
 	}
 	if !decode(w, r, &in) {
 		return
@@ -174,6 +180,66 @@ func (a *app) resources(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u Us
 			return
 		}
 		respond(w, map[string]string{"url": link})
+	case "manual":
+		name := strings.TrimSpace(in.Name)
+		p := strings.ToLower(strings.TrimSpace(in.Provider))
+		if name == "" || len([]rune(name)) > 48 {
+			fail(w, 400, "请填写 48 字以内的账号名称")
+			return
+		}
+		if _, ok := providers[p]; !ok {
+			fail(w, 400, "不支持的服务商")
+			return
+		}
+		var credentials map[string]any
+		if len(in.Credentials) == 0 || json.Unmarshal(in.Credentials, &credentials) != nil || len(credentials) == 0 {
+			fail(w, 400, "请填写有效的 Sub2API 凭证 JSON")
+			return
+		}
+		// The owner prefix is sent upstream. Raw credentials are forwarded only;
+		// they are never written to TokenShop's database.
+		upstreamName := fmt.Sprintf("ts-%d-%s", u.ID, name)
+		group := groupID()
+		if automatic() {
+			group = 0
+		}
+		if !a.enabled() {
+			fail(w, 409, "Sub2API 尚未配置")
+			return
+		}
+		if !a.allow(w, "manual-account:"+u.Email, 10) {
+			return
+		}
+		if e := tx.Commit(); e != nil {
+			internal(w, e)
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 20*time.Second)
+		defer cancel()
+		payload := map[string]any{
+			"name": upstreamName, "remark": strings.TrimSpace(in.Remark), "platform": p, "credentials": credentials,
+			"type": "manual", "group_ids": []int64{group}, "account_type": in.AccountType, "auth_method": in.AuthMethod,
+			"proxy_url": strings.TrimSpace(in.ProxyURL), "upstream_id": strings.TrimSpace(in.UpstreamID),
+			"concurrency": in.Concurrency, "load_factor": in.LoadFactor, "priority": in.Priority,
+			"billing_multiplier": in.BillingMultiplier, "expires_at": strings.TrimSpace(in.ExpiresAt),
+			"auto_pause_on_expiry": in.AutoPauseOnExpiry, "temporary_unavailable": in.TemporaryUnavailable,
+			"intercept_warmup": in.InterceptWarmup, "tls_fingerprint": in.TLSFingerprint,
+			"session_masking": in.SessionMasking, "cache_ttl_override": in.CacheTTLOverride,
+			"quota_5h": in.Quota5h, "quota_session": in.QuotaSession, "quota_rpm": in.QuotaRPM,
+			"quota_user_rate": in.QuotaUserRate, "user_rate_mode": in.UserRateMode,
+			"custom_relay_url": strings.TrimSpace(in.CustomRelayURL), "groups": strings.TrimSpace(in.Groups),
+		}
+		account, e := oauthCall(ctx, "accounts", payload)
+		if e != nil || account.Data.ID <= 0 || account.Data.Platform != p {
+			fail(w, 502, "Sub2API 未接受该账号数据，请检查凭证格式")
+			return
+		}
+		_, e = a.db.Exec(`INSERT INTO supplier_resources(owner_id,name,group_id,upstream_id,status,provider,automatic,stage) VALUES($1,$2,$3,$4,'paused',$5,false,'ready')`, u.ID, name, group, account.Data.ID, p)
+		if e != nil {
+			internal(w, e)
+			return
+		}
+		respond(w, map[string]any{"id": account.Data.ID, "name": upstreamName, "status": "paused"})
 	case "finish":
 		if in.Code == "" || in.State == "" {
 			fail(w, 400, "回调参数不完整")

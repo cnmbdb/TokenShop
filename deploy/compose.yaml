@@ -3,6 +3,7 @@ x-restart: &base
   restart: unless-stopped
 services:
   postgres:
+    container_name: tokenshop-stack-postgres
     <<: *base
     image: postgres:18-alpine
     environment:
@@ -19,16 +20,19 @@ services:
       timeout: 3s
       retries: 30
   sub-cache:
+    container_name: tokenshop-stack-sub-cache
     <<: *base
     image: redis:7-alpine
     command: ["redis-server","--appendonly","yes","--requirepass","${SUB_CACHE:?}"]
     volumes: ["subcache:/data"]
   new-cache:
+    container_name: tokenshop-stack-new-cache
     <<: *base
     image: redis:7-alpine
     command: ["redis-server","--appendonly","yes","--requirepass","${NEW_CACHE:?}"]
     volumes: ["newcache:/data"]
   sub2api:
+    container_name: tokenshop-stack-sub2api
     <<: *base
     image: ${SUB_IMAGE:?}
     ports: ["127.0.0.1:18080:8080"]
@@ -56,6 +60,7 @@ services:
       REDIS_PORT: "6379"
       REDIS_PASSWORD: ${SUB_CACHE:?}
   new-api:
+    container_name: tokenshop-stack-new-api
     <<: *base
     image: ${NEW_IMAGE:?}
     ports: ["127.0.0.1:13000:3000"]
@@ -68,6 +73,7 @@ services:
       REDIS_CONN_STRING: redis://:${NEW_CACHE:?}@new-cache:6379/0
       SESSION_SECRET: ${SESSION_SECRET:?}
   tokenshop:
+    container_name: tokenshop-stack-tokenshop
     <<: *base
     build: ..
     depends_on:

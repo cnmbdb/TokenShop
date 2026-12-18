@@ -1,13 +1,18 @@
 import { Suppliers } from "./suppliers";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { useQuery, useQueryClient, useMutation } from "@tanstack/react-query";
-import { Layers, UserRound, Plus, LogOut } from "lucide-react";
+import { UserRound, Plus, LogOut } from "lucide-react";
+import { BrandMark } from "./components/brand-mark";
 import {
   Badge,
   Button,
   Card,
   Empty,
   Input,
+  Avatar, AvatarFallback,
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
+  DropdownMenuSeparator, DropdownMenuTrigger,
+  LoadingRows, Notice, SearchField, SelectField,
   PageTitle,
   Panel,
   Switch,
@@ -68,11 +73,7 @@ export async function api<T>(path: string, body?: unknown): Promise<T> {
 }
 function errorText(e: Error | null) {
   return (
-    e && (
-      <p role="alert" className="text-sm text-destructive">
-        {e.message}
-      </p>
-    )
+    e && <Notice title="操作未完成" error>{e.message}</Notice>
   );
 }
 function field(e: FormEvent<HTMLFormElement>) {
@@ -134,13 +135,13 @@ function Auth() {
     <main className="grid min-h-dvh place-items-center p-5">
       <Card className="w-full max-w-sm p-7">
         <div className="flex items-center gap-2 text-lg font-bold">
-          <Layers className="text-primary" />
+          <BrandMark />
           TokenShop
         </div>
         <h1 className="text-2xl font-semibold">
           {register ? "注册会员" : "登录账号"}
         </h1>
-        {notice && <p role="status">{notice}</p>}
+        {notice && <Notice title="注册成功">{notice.replace(/^注册成功，/, "")}</Notice>}
         <form
           key={String(register)}
           className="grid gap-5"
@@ -175,40 +176,70 @@ function Auth() {
     </main>
   );
 }
+function useLogout() {
+  return useMutation({
+    mutationFn: () => api("logout", {}),
+    onSuccess: sessionChanged,
+  });
+}
+
+export function LogoutButton() {
+  const logout = useLogout();
+  return (
+    <div className="relative">
+      <Button type="button" variant="outline" size="sm" aria-label="退出登录"
+        disabled={logout.isPending} onClick={() => logout.mutate()}>
+        <LogOut /><span className="hidden sm:inline">{logout.isPending ? "正在退出…" : "退出登录"}</span>
+      </Button>
+      {logout.error && (
+        <div className="absolute right-0 top-full z-50 mt-2 w-64">
+          <Notice title="退出失败" error retry={() => logout.mutate()}>{logout.error.message}</Notice>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function Account({ user }: { user: User }) {
-  const action = useMutation({
-    mutationFn: (v: unknown) => (v ? api("password", v) : api("logout", {})),
+  const [passwordOpen, setPasswordOpen] = useState(false);
+  const logout = useLogout();
+  const change = useMutation({
+    mutationFn: (v: unknown) => api("password", v),
     onSuccess: sessionChanged,
   });
   return (
-    <Panel
-      title="我的账号"
-      trigger={
-        <Button size="icon" aria-label="我的账号" variant="ghost">
-          <UserRound />
-        </Button>
-      }
-    >
-      <div className="mb-5 space-y-2">
-        <p className="break-all">{user.Email}</p>
-        <Badge tone="info">{user.Role}</Badge>
-      </div>
-      <form className="grid gap-4" onSubmit={(e) => action.mutate(field(e))}>
-        <Password label="当前密码" current />
-        <Password label="新密码" />
-        {errorText(action.error)}
-        <Button disabled={action.isPending}>修改密码并退出所有设备</Button>
-        <Button
-          type="button"
-          disabled={action.isPending}
-          variant="outline"
-          onClick={() => action.mutate(null)}
-        >
-          <LogOut />
-          退出登录
-        </Button>
-      </form>
-    </Panel>
+    <>
+      <DropdownMenu modal={false}>
+        <DropdownMenuTrigger asChild>
+          <Button size="icon" aria-label="我的账号" variant="ghost" title="我的账号">
+            <Avatar size="sm"><AvatarFallback className="bg-accent text-accent-foreground"><UserRound size={14} /></AvatarFallback></Avatar>
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="start" sideOffset={8} className="w-60">
+          <DropdownMenuLabel className="grid gap-1">
+            <span className="truncate" title={user.Email}>{user.Email}</span>
+            <span className="text-xs font-normal text-muted-foreground">{user.Role}</span>
+          </DropdownMenuLabel>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem onSelect={() => { change.reset(); setPasswordOpen(true); }}>
+            <UserRound />修改密码
+          </DropdownMenuItem>
+          <DropdownMenuItem disabled={logout.isPending} onSelect={() => logout.mutate()}>
+            <LogOut />{logout.isPending ? "正在退出…" : "退出登录"}
+          </DropdownMenuItem>
+          {logout.error && <DropdownMenuLabel className="text-xs text-destructive">退出失败，请重试</DropdownMenuLabel>}
+        </DropdownMenuContent>
+      </DropdownMenu>
+      {logout.error && <span className="sr-only" role="alert">退出失败，请重试</span>}
+      <Panel title="修改密码" open={passwordOpen} onOpenChange={setPasswordOpen} trigger={null}>
+        <form className="grid gap-4" onSubmit={(e) => change.mutate(field(e))}>
+          <Password label="当前密码" current />
+          <Password label="新密码" />
+          {errorText(change.error)}
+          <Button disabled={change.isPending}>修改密码并退出所有设备</Button>
+        </form>
+      </Panel>
+    </>
   );
 }
 export function Session({ children }: { children: (u: User) => ReactNode }) {
@@ -232,22 +263,20 @@ export function Session({ children }: { children: (u: User) => ReactNode }) {
   }, []);
   if (q.isError)
     return (
-      <Empty>
-        无法连接账号服务<Button onClick={() => q.refetch()}>重试</Button>
-      </Empty>
+      <main className="mx-auto max-w-lg p-5"><Notice title="无法连接账号服务" error retry={() => q.refetch()} /></main>
     );
-  if (q.isPending) return <Empty>正在检查登录状态…</Empty>;
+  if (q.isPending) return <main className="mx-auto max-w-lg p-5"><LoadingRows label="正在检查登录状态…" /></main>;
   if (!q.data) return <Auth />;
   if (!q.data.Permissions.length)
     return (
       <main className="mx-auto max-w-6xl p-4 sm:p-6">
         <Card className="p-6">
-          <h1 className="text-xl font-bold">TokenShop · 会员中心</h1>
+          <h1 className="flex items-center gap-2 text-xl font-bold"><BrandMark />TokenShop · 会员中心</h1>
           <p className="break-all">{q.data.Email}</p>
 
           <div className="flex items-center gap-2">
             <Account user={q.data} />
-            账号设置与退出
+            <LogoutButton />
           </div>
           <Suppliers user={q.data} />
         </Card>
@@ -341,18 +370,14 @@ function UserEdit({ user, roles }: { user?: User; roles: Role[] }) {
         )}
         <label className="grid gap-2">
           账号角色
-          <select
-            required
-            className="rounded-md border bg-card p-2"
+          <SelectField
+            label="账号角色"
             name="RoleID"
-            defaultValue={user?.RoleID ?? 1}
-          >
-            {roles.map((r) => (
-              <option key={r.ID} value={r.ID}>
-                {r.Name}
-              </option>
-            ))}
-          </select>
+            required
+            defaultValue={String(user?.RoleID ?? 1)}
+            className="w-full"
+            items={roles.map((r) => ({ value: String(r.ID), label: r.Name }))}
+          />
         </label>
         <p className="text-xs text-muted-foreground">
           授予后台权限前请独立核实账号归属。保存修改将注销该账号的全部会话。
@@ -463,13 +488,8 @@ export function Management({ page, user }: { page: string; user: User }) {
   const roles = useList<Role>("roles", manage && page !== "audit");
   const audit = useList<Entry>("audit", page === "audit");
   const source = page === "users" ? users : page === "roles" ? roles : audit;
-  if (source.isError || (manage && page === "users" && roles.isError))
-    return (
-      <Empty>
-        加载失败<Button onClick={() => location.reload()}>重试</Button>
-      </Empty>
-    );
-  if (source.isPending) return <Empty>正在读取…</Empty>;
+  const blocked = manage && page === "users" && roles.isError;
+  const refresh = () => { void source.refetch(); if (manage && page === "users") void roles.refetch(); };
   const rows = users.data?.filter((v) =>
     (v.Email + v.Role).toLowerCase().includes(term.trim().toLowerCase()),
   );
@@ -504,16 +524,27 @@ export function Management({ page, user }: { page: string; user: User }) {
           ) : null
         }
       />
+      {(source.isError || blocked) ? (
+        <Notice title="加载失败" error retry={refresh}>请重试，当前数据没有被修改。</Notice>
+      ) : source.isPending ? (
+        <LoadingRows label="正在读取后台记录…" />
+      ) : (
       <Card className="gap-3 p-4">
-        {page === "users" && (
-          <Input
-            aria-label="搜索账号"
-            className="max-w-xs"
-            value={term}
-            onChange={(e) => search(e.target.value)}
-            placeholder="搜索邮箱或角色"
-          />
-        )}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          {page === "users" && (
+            <SearchField
+              aria-label="搜索账号"
+              value={term}
+              onChange={(e) => search(e.target.value)}
+              onClear={() => search("")}
+              placeholder="搜索邮箱或角色"
+            />
+          )}
+          <div className="ml-auto flex items-center gap-2">
+            <Badge>{page === "users" ? rows?.length ?? 0 : source.data?.length ?? 0} 条</Badge>
+            <Button type="button" variant="outline" size="sm" disabled={source.isFetching} onClick={refresh}>刷新</Button>
+          </div>
+        </div>
         <Table>
           <TableHeader>
             <TableRow>
@@ -579,8 +610,11 @@ export function Management({ page, user }: { page: string; user: User }) {
               ))}
           </TableBody>
         </Table>
-        {page === "users" && !rows?.length && <Empty>没有符合条件的账号</Empty>}
+        {page === "users" && !rows?.length && <Empty description={term ? "试试其他邮箱或角色。" : "当前没有账号。"} action={term && <Button variant="outline" onClick={() => search("")}>清除搜索</Button>}>没有符合条件的账号</Empty>}
+        {page === "roles" && !roles.data?.length && <Empty>暂无角色</Empty>}
+        {page === "audit" && !audit.data?.length && <Empty>暂无审计日志</Empty>}
       </Card>
+      )}
     </>
   );
 }

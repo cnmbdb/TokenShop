@@ -23,7 +23,7 @@ import {
   TableCell,
   Panel,
   Empty,
-  Skeleton,
+  LoadingRows, Notice, SearchField,
   Tabs,
   TabsList,
   TabsTrigger,
@@ -189,7 +189,7 @@ export function Pool() {
               </Button>
             </div>
           )}
-          {dispatch.error && <p role="alert">{dispatch.error.message}</p>}
+          {dispatch.error && <Notice title="调度操作未完成" error>{dispatch.error.message}</Notice>}
         </CardContent>
       </Card>
       <Card className="gap-3 p-4">
@@ -203,21 +203,19 @@ export function Pool() {
               ))}
             </TabsList>
           </Tabs>
-          <Input
-            className="max-w-xs"
-            placeholder="搜索账号、供应商编号、模型或渠道"
-            aria-label="搜索资源"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
+          <SearchField placeholder="搜索账号、供应商、模型或渠道" aria-label="搜索资源"
+            value={search} onChange={(e) => setSearch(e.target.value)} onClear={() => setSearch("")} />
         </div>
-        {sync.error && <p role="alert">{sync.error.message}</p>}
+        {sync.error && <Notice title="资源更新失败" error>{sync.error.message}</Notice>}
         {list.isError ? (
-          <Empty>读取失败，请刷新</Empty>
+          <Notice title="无法读取算力资源" error retry={() => list.refetch()} />
         ) : list.isPending ? (
-          <Skeleton className="h-36" />
+          <LoadingRows label="正在读取算力资源…" />
         ) : !visible.length ? (
-          <Empty>暂无匹配的独立渠道资源</Empty>
+          <Empty description={rows.length ? "试试清除搜索或选择全部状态。" : "供应商授权并完成渠道配置后，资源会出现在这里。"}
+            action={rows.length > 0 && <Button variant="outline" onClick={() => { setSearch(""); setFilter("all"); }}>清除筛选</Button>}>
+            暂无匹配的独立渠道资源
+          </Empty>
         ) : (
           <Table>
             <TableHeader>

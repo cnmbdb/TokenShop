@@ -6,8 +6,12 @@
   --soft: #f4f6f9;
   --sub: #626e7e;
   --line: #e2e6eb;
-  --brand: #5144d8;
-  --highlight: #eeecff;
+  --brand: #00a1ff;
+  --brand-ink: #ffffff;
+  --brand-ring: #0085d1;
+  --brand-link: #0067a6;
+  --highlight: #e4f5ff;
+  --highlight-ink: #005c96;
 }
 .dark {
   color-scheme: dark;
@@ -16,8 +20,12 @@
   --soft: #111319;
   --sub: #abb3c5;
   --line: #323641;
-  --brand: #6861e8;
-  --highlight: #312e54;
+  --brand: #00a1ff;
+  --brand-ink: #08243a;
+  --brand-ring: #45baff;
+  --brand-link: #80d0ff;
+  --highlight: #132e40;
+  --highlight-ink: #a1ddff;
 }
 @theme inline {
   --color-background: var(--base);
@@ -29,12 +37,13 @@
   --color-secondary: var(--soft);
   --color-secondary-foreground: var(--ink);
   --color-accent: var(--highlight);
-  --color-accent-foreground: var(--ink);
+  --color-accent-foreground: var(--highlight-ink);
   --color-border: var(--line);
   --color-input: var(--line);
-  --color-ring: #918afa;
+  --color-ring: var(--brand-ring);
   --color-primary: var(--brand);
-  --color-primary-foreground: white;
+  --color-brand-link: var(--brand-link);
+  --color-primary-foreground: var(--brand-ink);
   --color-destructive: #d13252;
 }
 @layer base {
@@ -50,7 +59,7 @@
     cursor: pointer;
   }
   :focus-visible {
-    outline: 2px solid var(--brand);
+    outline: 2px solid var(--brand-ring);
     outline-offset: 2px;
   }
   @media (prefers-reduced-motion: reduce) {

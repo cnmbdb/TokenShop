@@ -21,7 +21,7 @@ import {
   Button,
   Input,
   Textarea,
-  Empty,
+  Empty, LoadingRows, Notice,
   Card,
 } from "./components/ui";
 const states = {
@@ -110,15 +110,11 @@ export function Suppliers({
           </TabsList>
         </Tabs>
       )}
-      {submit.error && (
-        <p role="alert" className="text-destructive">
-          {submit.error.message}
-        </p>
-      )}
+      {submit.error && <Notice title="供应商操作未完成" error>{submit.error.message}</Notice>}
       {list.isPending ? (
-        <Empty>加载中…</Empty>
+        <LoadingRows label="正在读取供应商申请…" />
       ) : list.isError ? (
-        <Empty>读取失败，请刷新</Empty>
+        <Notice title="无法读取供应商申请" error retry={() => list.refetch()} />
       ) : (
         <>
           {visible?.map((v) => (
@@ -147,7 +143,7 @@ export function Suppliers({
               )}
             </Card>
           ))}
-          {review && !visible?.length && <Empty>暂无符合条件的申请</Empty>}
+          {review && !visible?.length && <Empty description="新的供应商申请会显示在这里。" action={filter && <Button variant="outline" onClick={() => set("")}>查看全部</Button>}>暂无符合条件的申请</Empty>}
           {!review && (!mine || mine.Status === "rejected") && (
             <form
               key={mine?.Revision ?? 0}

@@ -7,5 +7,5 @@
     "strict": true,
     "skipLibCheck": true
   },
-  "include": ["*.tsx", "utils.ts"]
+  "include": ["*.tsx", "utils.ts", "vite-env.d.ts"]
 }

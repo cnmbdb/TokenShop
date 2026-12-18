@@ -1,3 +1,4 @@
+import { Empty as EmptyLayout, EmptyHeader, EmptyMedia, EmptyTitle, EmptyDescription, EmptyContent } from "./empty";
 import { Dialog, Switch as Toggle } from "radix-ui";
 import { X, Inbox } from "lucide-react";
 import { Button } from "./button";
@@ -6,7 +7,7 @@ import type { ReactNode, ComponentProps } from "react";
 
 export const tones = {
   neutral: "bg-muted text-muted-foreground",
-  info: "bg-accent text-indigo-700 dark:text-indigo-200",
+  info: "bg-accent text-accent-foreground",
   success: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
   danger: "bg-rose-500/10 text-rose-700 dark:text-rose-300",
   warning: "bg-amber-500/10 text-amber-800 dark:text-amber-300",
@@ -53,6 +54,8 @@ export function Panel({
   side,
   open,
   onOpenChange,
+  className,
+  scrollContent,
 }: {
   title: string;
   trigger: ReactNode;
@@ -60,10 +63,12 @@ export function Panel({
   side?: "left" | "right";
   open?: boolean;
   onOpenChange?: (v: boolean) => void;
+  className?: string;
+  scrollContent?: boolean;
 }) {
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
-      <Dialog.Trigger asChild>{trigger}</Dialog.Trigger>
+      {trigger && <Dialog.Trigger asChild>{trigger}</Dialog.Trigger>}
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-40 bg-black/40" />
         <Dialog.Content
@@ -78,6 +83,7 @@ export function Panel({
               : side === "right"
                 ? "right-0 w-[min(95vw,520px)]"
                 : "",
+            className,
           )}
         >
           <div className="flex items-center justify-between border-b p-4">
@@ -90,21 +96,26 @@ export function Panel({
               </Button>
             </Dialog.Close>
           </div>
-          <div className="p-5">{children}</div>
+          <div className={cn("p-5", scrollContent && "min-h-0 flex-1 overflow-y-auto")}>{children}</div>
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>
   );
 }
-export function Empty({ children }: { children: ReactNode }) {
+export function Empty({ children, description, action }: {
+  children: ReactNode;
+  description?: string;
+  action?: ReactNode;
+}) {
   return (
-    <div
-      role="status"
-      className="grid justify-items-center gap-3 p-10 text-muted-foreground"
-    >
-      <Inbox />
-      {children}
-    </div>
+    <EmptyLayout role="status" className="border-border/80 px-4 py-7 sm:p-8">
+      <EmptyHeader>
+        <EmptyMedia variant="icon"><Inbox aria-hidden /></EmptyMedia>
+        <EmptyTitle className="text-base">{children}</EmptyTitle>
+        {description && <EmptyDescription>{description}</EmptyDescription>}
+      </EmptyHeader>
+      {action && <EmptyContent>{action}</EmptyContent>}
+    </EmptyLayout>
   );
 }
 export function PageTitle({

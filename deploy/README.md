@@ -1,6 +1,6 @@
 # TokenShop 单机部署包
 
-适用于新装 Linux 服务器，需 Docker Engine、Compose v2 和 OpenSSL。此目录与根目录的开发数据库互相独立。请从完整仓库根目录进入 deploy，不能单独复制 compose.yaml。
+适用于新装 Linux 服务器，需 Docker Engine、Compose v2 和 OpenSSL。仓库根目录的默认 Compose 入口与本目录共用同一个 `tokenshop-stack` 项目、环境文件和数据卷；只有根目录的 `compose.dev.yaml` 是独立的源码开发数据库。请保留完整仓库，不能单独复制 compose.yaml。
 
 ## 准备
 

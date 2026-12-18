@@ -1,0 +1,6 @@
+# Apply after deploy/compose.yaml for native Vite development.
+# Keep APP_ORIGIN on :5173; only the local backend port changes.
+services:
+  tokenshop:
+    ports: !override
+      - "127.0.0.1:8080:8080"

@@ -4,14 +4,47 @@ AI 算力供应、会员调用与收益对账平台。Sub2API 与 New API 使用
 
 main 保存稳定版本，dev 用于日常开发。
 
-## 开发环境
+## 一组 Docker 容器启动完整项目
+
+在仓库根目录使用 Docker Compose 2.20 或更新版本。首次安装按 [部署说明](deploy/README.md) 准备 `deploy/.env` 并初始化管理员；已有环境直接复用，不要重新生成口令。
+
+```bash
+docker compose config --quiet
+docker compose up -d --build --wait
+docker compose ps
+```
+
+Docker Desktop 的 Containers 页面中，展开 **tokenshop-stack** 即可看到 TokenShop、Sub2API、New API、PostgreSQL 和两个 Redis，共 6 个容器。仓库根目录和 `deploy/` 的命令指向同一个项目，不会启动第二套服务。不要另加 `-p` 或设置不同的 `COMPOSE_PROJECT_NAME`，否则 Compose 会另建一套。
+
+- TokenShop：http://127.0.0.1:5173
+- Sub2API：http://127.0.0.1:18080
+- New API：http://127.0.0.1:13000
+
+整组暂停用 `docker compose stop`，恢复用 `docker compose start`。这两个命令不删除数据卷。
+
+## 前端热更新（复用整套 Docker 数据）
+
+先确保完整项目已经启动。以下命令只重新创建 TokenShop 容器，把后端映射到本机 8080，其他服务和数据不变。Vite 在 5173 提供源码热更新，`/api` 仍代理到同一个 Docker 后端：
+
+```bash
+docker compose -f deploy/compose.yaml -f compose.dev-web.yaml up -d --no-deps --no-build --pull never tokenshop
+cd apps/admin
+npm ci
+npm run dev -- --host 127.0.0.1 --port 5173 --strictPort
+```
+
+恢复纯 Docker 模式时，先退出 Vite，再回仓库根目录运行 `docker compose up -d --no-deps tokenshop`。两种模式共用本机管理员。
+
+## Go / Vite 源码开发（可选）
+
+此模式只用 Docker 启动开发数据库，和完整项目数据隔离。Vite 与完整项目的 TokenShop 默认共用 5173 端口，启动 Vite 前先停止完整项目的前端（`docker compose stop tokenshop`）。
 
 使用 PostgreSQL 16、Go 1.23.12+、Node.js 22.12+。以下 Bash 命令在仓库根目录执行。首次运行时生成本地数据库口令，后续复用已忽略的 .env 文件。已有数据库可直接设置 DATABASE_URL，跳过 Compose。
 
 ```bash
 (umask 077; test -f .env || echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)" > .env)
 source .env
-docker compose up -d --wait postgres
+docker compose -f compose.dev.yaml up -d --wait postgres
 export DATABASE_URL="postgres://tokenshop:${POSTGRES_PASSWORD}@127.0.0.1:5432/tokenshop?sslmode=disable"
 export APP_ORIGIN=http://127.0.0.1:5173
 cd server

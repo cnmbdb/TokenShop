@@ -1,19 +1,16 @@
-import { Pool } from "./pool";
+import { BrandMark } from "./components/brand-mark";
 import { Server } from "lucide-react";
 import { Suppliers } from "./suppliers";
 import { Store } from "lucide-react";
-import { Integrations } from "./integrations";
 import { Plug } from "lucide-react";
-import { useState, useEffect } from "react";
+import { useState, useEffect, lazy, Suspense } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider, QueryClient } from "@tanstack/react-query";
 import {
-  Layers,
   PanelLeft,
   Menu,
   Moon,
   Sun,
-  ChevronRight,
   Blocks,
   ScanLine,
   LayoutDashboard,
@@ -22,13 +19,15 @@ import {
   Shield,
   ScrollText,
 } from "lucide-react";
-import { Panel, Button, Separator, Switch } from "./components/ui";
-import { Verify } from "./verify";
-import { Gallery } from "./gallery";
+import { Panel, Button, Separator, Switch, Breadcrumb, BreadcrumbList, BreadcrumbItem, BreadcrumbPage, BreadcrumbSeparator, LoadingRows, Notice } from "./components/ui";
 import { cn } from "./utils";
 import "./style.css";
 
-import { Session, Account, Management, type User } from "./identity";
+import { Session, Account, LogoutButton, Management, type User } from "./identity";
+const Pool = lazy(() => import("./pool").then((m) => ({ default: m.Pool })));
+const Verify = lazy(() => import("./verify").then((m) => ({ default: m.Verify })));
+const Integrations = lazy(() => import("./integrations").then((m) => ({ default: m.Integrations })));
+const Gallery = lazy(() => import("./gallery").then((m) => ({ default: m.Gallery })));
 const menus = [
   {
     perm: "verify.read",
@@ -76,7 +75,7 @@ function App({ user }: { user: User }) {
     document.documentElement.classList.toggle("dark", dark);
   }, [dark]);
   useEffect(() => {
-    document.title = page.name + " · TokenShop";
+    document.title = (page?.name ?? "管理后台") + " · TokenShop";
     window.scrollTo(0, 0);
   }, [page]);
   useEffect(() => {
@@ -84,6 +83,13 @@ function App({ user }: { user: User }) {
     window.addEventListener("hashchange", change);
     return () => window.removeEventListener("hashchange", change);
   }, []);
+  if (!page) return (
+    <main className="mx-auto grid max-w-lg gap-4 p-5">
+      <Notice title="没有可访问的后台页面">请联系管理员核对当前角色的权限。</Notice>
+      <LogoutButton />
+    </main>
+  );
+  const currentPage = page;
   function nav(compact = false) {
     return (
       <nav aria-label="主导航" className="space-y-1">
@@ -98,11 +104,11 @@ function App({ user }: { user: User }) {
             <a
               title={name}
               aria-label={name}
-              aria-current={page.id === id ? "page" : undefined}
+              aria-current={currentPage.id === id ? "page" : undefined}
               href={"#/" + id}
               onClick={() => setMobile(false)}
               className={cn(
-                "flex h-11 items-center gap-3 rounded-lg px-3 font-medium text-muted-foreground hover:bg-muted aria-[current]:bg-accent aria-[current]:text-indigo-700 dark:aria-[current]:text-indigo-200",
+                "flex h-11 items-center gap-3 rounded-lg px-3 font-medium text-muted-foreground hover:bg-muted aria-[current]:bg-accent aria-[current]:text-accent-foreground",
                 compact && "justify-center",
               )}
             >
@@ -123,9 +129,7 @@ function App({ user }: { user: User }) {
         )}
       >
         <div className="flex h-16 shrink-0 items-center gap-2.5 border-b px-5 text-xl font-bold tracking-tight">
-          <span className="rounded-lg bg-primary p-1.5 text-white">
-            <Layers size={20} />
-          </span>
+          <BrandMark label={small ? "TokenShop" : undefined} />
           {!small && "TokenShop"}
         </div>
         <div className="flex-1 px-3 py-7">{nav(small)}</div>
@@ -166,14 +170,13 @@ function App({ user }: { user: User }) {
           >
             {nav()}
           </Panel>
-          <span className="hidden text-muted-foreground sm:inline">
-            管理后台
-          </span>
-          <ChevronRight
-            className="hidden text-muted-foreground sm:inline"
-            size={15}
-          />
-          <strong>{page.name}</strong>
+          <Breadcrumb className="min-w-0">
+            <BreadcrumbList className="flex-nowrap">
+              <BreadcrumbItem className="hidden whitespace-nowrap sm:inline-flex">管理后台</BreadcrumbItem>
+              <BreadcrumbSeparator className="hidden sm:block" />
+              <BreadcrumbItem className="min-w-0"><BreadcrumbPage className="truncate font-semibold">{page.name}</BreadcrumbPage></BreadcrumbItem>
+            </BreadcrumbList>
+          </Breadcrumb>
           <div className="ml-auto flex items-center gap-1">
             <span className="text-xs text-muted-foreground md:hidden">
               <Account user={user} />
@@ -206,9 +209,11 @@ function App({ user }: { user: User }) {
                 偏好设置仅保存在当前浏览器。
               </p>
             </Panel>
+            <LogoutButton />
           </div>
         </header>
         <main className="mx-auto max-w-7xl space-y-6 p-4 py-7 lg:p-9">
+          <Suspense fallback={<LoadingRows label="正在加载页面…" />}>
           {page.id === "pool" ? (
             <Pool />
           ) : page.id === "suppliers" ? (
@@ -222,6 +227,7 @@ function App({ user }: { user: User }) {
           ) : (
             <Verify key={page.id} overview={page.id === "overview"} />
           )}
+          </Suspense>
         </main>
       </div>
     </div>

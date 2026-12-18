@@ -9,3 +9,10 @@ export * from "./controls";
 export * from "./alert-dialog"
 export * from "./tabs"
 export * from "./label"
+export * from "./alert";
+export * from "./avatar";
+export * from "./breadcrumb";
+export * from "./dropdown-menu";
+export * from "./select";
+export * from "./input-group";
+export * from "./feedback";

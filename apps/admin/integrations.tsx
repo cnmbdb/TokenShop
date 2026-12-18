@@ -11,7 +11,7 @@ import {
   TableHead,
   TableBody,
   Empty,
-  Skeleton,
+  LoadingRows, Notice,
 } from "./components/ui";
 import { useMutation } from "@tanstack/react-query";
 import { api } from "./identity";
@@ -48,7 +48,7 @@ function Connection({ sub = false }: { sub?: boolean }) {
           {test.isPending ? (
             "测试中…"
           ) : test.error ? (
-            test.error.message
+            <Badge tone="danger">连接失败</Badge>
           ) : test.data ? (
             <>
               <Badge
@@ -66,6 +66,7 @@ function Connection({ sub = false }: { sub?: boolean }) {
           测试连接
         </Button>
       </div>
+      {test.error && <Notice title="连接测试未通过" error>{test.error.message}</Notice>}
     </Card>
   );
 }
@@ -120,11 +121,11 @@ function Bindings() {
           条，待核对优先。请按资源名称核对上游记录，确认结果前不要重复建号。
         </p>
         {q.isPending ? (
-          <Skeleton className="h-20" />
+          <LoadingRows label="正在读取配置记录…" />
         ) : q.error ? (
-          <Empty>记录加载失败</Empty>
+          <Notice title="自动配置记录加载失败" error retry={() => q.refetch()} />
         ) : q.data.length === 0 ? (
-          <Empty>暂无自动配置记录</Empty>
+          <Empty description="有授权账号触发自动配置后，记录会显示在这里。">暂无自动配置记录</Empty>
         ) : (
           <Table>
             <TableHeader>
