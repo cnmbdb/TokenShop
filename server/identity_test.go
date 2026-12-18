@@ -148,8 +148,7 @@ func TestIdentity(t *testing.T) {
 			t.Fatal("leak")
 		}
 		callback := `{"Code":"code","State":"nonce"}`
-		call(login(credentials), "center/finish", callback, 409)
-		call(memberCookie, "center/finish", callback, 204)
+		call(login(credentials), "center/finish", callback, 204)
 		call(memberCookie, "center/finish", callback, 409)
 		call(memberCookie, "center/enable", `{"ID":1}`, 204)
 		call(memberCookie, "center/pause", `{"ID":1}`, 204)

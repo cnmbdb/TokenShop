@@ -264,7 +264,7 @@ func (a *app) resources(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u Us
 		var session, p string
 		var auto bool
 		var group int64
-		e := tx.QueryRow(`SELECT id,upstream_session,provider,automatic,group_id FROM supplier_resources WHERE owner_id=$1 AND state_digest=$2 AND session_digest=$3 AND expires>now() AND status='pending' FOR UPDATE`, u.ID, digest(in.State), token(r)).Scan(&id, &session, &p, &auto, &group)
+		e := tx.QueryRow(`SELECT id,upstream_session,provider,automatic,group_id FROM supplier_resources WHERE owner_id=$1 AND state_digest=$2 AND expires>now() AND status='pending' FOR UPDATE`, u.ID, digest(in.State)).Scan(&id, &session, &p, &auto, &group)
 		if e == nil && (auto != automatic() || !ready(p) || (!auto && group != groupID())) {
 			fail(w, 409, "配置已更新，请重新授权")
 			return
