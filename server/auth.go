@@ -314,6 +314,15 @@ func main() {
 		log.Fatal("set APP_ORIGIN to HTTPS origin or http://127.0.0.1:5173")
 	}
 	a := app{db, origin, secure}
-	s := http.Server{Addr: "127.0.0.1:8080", Handler: a.handler(), ReadTimeout: 10 * time.Second, WriteTimeout: 20 * time.Second, IdleTimeout: 60 * time.Second}
+	listen := "127.0.0.1:8080"
+	var handler http.Handler = a.handler()
+	if os.Getenv("TOKSHOP_CONTAINER") == "1" {
+		listen = ":8080"
+		router := http.NewServeMux()
+		router.Handle("/api/", handler)
+		router.Handle("/", http.FileServer(http.Dir("/app/web")))
+		handler = router
+	}
+	s := http.Server{Addr: listen, Handler: handler, ReadTimeout: 10 * time.Second, WriteTimeout: 20 * time.Second, IdleTimeout: 60 * time.Second}
 	log.Fatal(s.ListenAndServe())
 }

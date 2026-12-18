@@ -1,0 +1,87 @@
+name: tokenshop-stack
+x-restart: &base
+  restart: unless-stopped
+services:
+  postgres:
+    <<: *base
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+      SHOP_DB: ${SHOP_DB:?}
+      SUB_DB: ${SUB_DB:?}
+      NEW_DB: ${NEW_DB:?}
+    volumes:
+      - pg:/var/lib/postgresql
+      - ./init.sh:/docker-entrypoint-initdb.d/01-init.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL","pg_isready -h 127.0.0.1 -U postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+  sub-cache:
+    <<: *base
+    image: redis:7-alpine
+    command: ["redis-server","--appendonly","yes","--requirepass","${SUB_CACHE:?}"]
+    volumes: ["subcache:/data"]
+  new-cache:
+    <<: *base
+    image: redis:7-alpine
+    command: ["redis-server","--appendonly","yes","--requirepass","${NEW_CACHE:?}"]
+    volumes: ["newcache:/data"]
+  sub2api:
+    <<: *base
+    image: ${SUB_IMAGE:?}
+    ports: ["127.0.0.1:18080:8080"]
+    volumes: ["sub:/app/data"]
+    depends_on:
+      postgres: {condition: service_healthy}
+      sub-cache: {condition: service_started}
+    environment:
+      AUTO_SETUP: "true"
+      SERVER_HOST: 0.0.0.0
+      SERVER_PORT: "8080"
+      ADMIN_EMAIL: ${ADMIN_EMAIL:?}
+      ADMIN_PASSWORD: ${SUB_ADMIN_PASSWORD:?}
+      JWT_SECRET: ${JWT_SECRET:?}
+      TOTP_ENCRYPTION_KEY: ${TOTP_ENCRYPTION_KEY:?}
+      DATABASE_HOST: postgres
+      DATABASE_PORT: "5432"
+      DATABASE_DBNAME: sub2api
+      DATABASE_USER: sub2api
+      DATABASE_PASSWORD: ${SUB_DB:?}
+      DATABASE_SSLMODE: disable
+      REDIS_HOST: sub-cache
+      REDIS_PORT: "6379"
+      REDIS_PASSWORD: ${SUB_CACHE:?}
+  new-api:
+    <<: *base
+    image: ${NEW_IMAGE:?}
+    ports: ["127.0.0.1:13000:3000"]
+    volumes: ["new:/data"]
+    depends_on:
+      postgres: {condition: service_healthy}
+      new-cache: {condition: service_started}
+    environment:
+      SQL_DSN: postgresql://newapi:${NEW_DB:?}@postgres:5432/newapi?sslmode=disable
+      REDIS_CONN_STRING: redis://:${NEW_CACHE:?}@new-cache:6379/0
+      SESSION_SECRET: ${SESSION_SECRET:?}
+  tokenshop:
+    <<: *base
+    build: ..
+    depends_on:
+      postgres: {condition: service_healthy}
+    ports: ["127.0.0.1:5173:8080"]
+    environment:
+      DATABASE_URL: postgres://tokenshop:${SHOP_DB:?}@postgres:5432/tokenshop?sslmode=disable
+      APP_ORIGIN: ${APP_ORIGIN:?}
+      SUB2API_URL: http://sub2api:8080
+      NEW_API_URL: http://new-api:3000
+      SUB2API_ADMIN_API_KEY: ${SUB2API_ADMIN_API_KEY:-}
+      NEW_API_USER_ID: ${NEW_API_USER_ID:-}
+      NEW_API_ACCESS_TOKEN: ${NEW_API_ACCESS_TOKEN:-}
+volumes:
+  pg:
+  sub:
+  new:
+  subcache:
+  newcache:

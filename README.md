@@ -64,3 +64,5 @@ cd apps/admin && npm ci && npm run dev -- --host 127.0.0.1 --strictPort
 | New API | NEW_API_URL | NEW_API_USER_ID 和 NEW_API_ACCESS_TOKEN（不带 Bearer 前缀） |
 
 点击测试连接会记录审计事件，分别读取分组或渠道。超时 5 秒，不跟随重定向。成功仅代表对应读取接口通过检查，实际派单和用量归属仍需独立验证。
+
+服务器单机部署见 [部署包说明](deploy/README.md)。
