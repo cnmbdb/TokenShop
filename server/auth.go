@@ -269,6 +269,7 @@ func (a *app) handler() http.Handler {
 	m.HandleFunc("GET /api/demo/verify", a.guard("verify.read", func(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u User) { preview(w, r) }))
 	m.HandleFunc("GET /api/users", a.guard("users.read", listUsers))
 	m.HandleFunc("POST /api/users", a.guard("users.manage", saveUser))
+	m.HandleFunc("GET /api/provisioning", a.guard("integrations.manage", provisioning))
 	m.HandleFunc("POST /api/integrations/{provider}", a.guard("integrations.manage", probeIntegration))
 	m.HandleFunc("GET /api/roles", a.guard("roles.manage", listRoles))
 	m.HandleFunc("POST /api/roles", a.guard("roles.manage", saveRole))
@@ -329,6 +330,6 @@ func main() {
 		router.Handle("/", http.FileServer(http.Dir("/app/web")))
 		handler = router
 	}
-	s := http.Server{Addr: listen, Handler: handler, ReadTimeout: 10 * time.Second, WriteTimeout: 20 * time.Second, IdleTimeout: 60 * time.Second}
+	s := http.Server{Addr: listen, Handler: handler, ReadTimeout: 10 * time.Second, WriteTimeout: 90 * time.Second, IdleTimeout: 60 * time.Second}
 	log.Fatal(s.ListenAndServe())
 }

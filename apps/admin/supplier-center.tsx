@@ -10,6 +10,9 @@ import {
   BadgeCheck,
 } from "lucide-react";
 import {
+  Tabs,
+  TabsList,
+  TabsTrigger,
   Badge,
   Button,
   Card,
@@ -40,7 +43,27 @@ const labels = {
   pending: "等待授权",
   expired: "授权过期",
 };
+export const names: Record<string, string> = {
+  openai: "OpenAI",
+  anthropic: "Claude",
+  gemini: "Gemini",
+};
+export const stages: Record<string, string> = {
+  legacy: "旧版绑定",
+  authorization: "等待授权",
+  exchange: "授权验证",
+  group: "创建分组",
+  account: "绑定账号",
+  identity: "创建服务账号",
+  key: "生成分组密钥",
+  channel: "创建渠道",
+  ready: "已完成",
+};
 type Source = {
+  Provider: string;
+  Stage: string;
+  GroupID: number;
+  ChannelID: number;
   ID: number;
   Name: string;
   Status: keyof typeof labels;
@@ -54,6 +77,7 @@ type Center = {
   Settled: string;
   Accounts: Source[];
   Enabled: boolean;
+  Providers: Record<string, boolean>;
 };
 const metrics = [
   ["Today", "今日收益", CalendarDays],
@@ -90,10 +114,14 @@ function Earnings({ data }: { data: Center }) {
     </section>
   );
 }
-function AddSource({ enabled }: { enabled: boolean }) {
+function AddSource({ providers }: { providers: Record<string, boolean> }) {
+  const [provider, select] = useState(
+    Object.keys(names).find((p) => providers[p]) ?? "openai",
+  );
+  const enabled = providers[provider];
   const start = useMutation({
     mutationFn: (name: string) =>
-      api<{ url: string }>("center/start", { Name: name }),
+      api<{ url: string }>("center/start", { Name: name, Provider: provider }),
     onSuccess: (value) => location.assign(value.url),
   });
   return (
@@ -113,8 +141,23 @@ function AddSource({ enabled }: { enabled: boolean }) {
           start.mutate(String(new FormData(e.currentTarget).get("name")));
         }}
       >
+        <Tabs
+          value={provider}
+          onValueChange={(v) => {
+            start.reset();
+            select(v);
+          }}
+        >
+          <TabsList className="w-full" aria-label="授权服务商">
+            {Object.entries(names).map(([id, title]) => (
+              <TabsTrigger disabled={start.isPending} key={id} value={id}>
+                {title}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+        </Tabs>
         <div className="flex items-center justify-between">
-          <strong>OpenAI OAuth</strong>
+          <strong>{names[provider]} OAuth</strong>
           <Badge tone={enabled ? "success" : "neutral"}>
             {enabled ? "可授权" : "待配置"}
           </Badge>
@@ -132,10 +175,12 @@ function AddSource({ enabled }: { enabled: boolean }) {
         <p className="text-sm text-muted-foreground">
           {enabled
             ? "请在当前浏览器完成授权。Sub2API 管理凭证，新账号默认暂停。"
-            : "请管理员配置 HTTPS 回调与 Sub2API 隔离分组后再添加。"}
+            : "请管理员检查 HTTPS 回调、授权客户端和自动配置参数。"}
         </p>
         {start.error && <p role="alert">{start.error.message}</p>}
-        <Button disabled={!enabled || start.isPending}>前往 OpenAI 授权</Button>
+        <Button disabled={!enabled || start.isPending}>
+          前往 {names[provider]} 授权
+        </Button>
       </form>
     </Panel>
   );
@@ -201,11 +246,12 @@ export function SupplierCenter({ id, name }: { id: number; name: string }) {
       <Card className="min-w-0 gap-4">
         <CardHeader className="flex flex-wrap items-center justify-between gap-3">
           <CardTitle>算力账号 · {data.Accounts.length}</CardTitle>
-          <AddSource enabled={data.Enabled} />
+          <AddSource providers={data.Providers ?? { openai: data.Enabled }} />
         </CardHeader>
         <CardContent className="grid min-w-0 gap-3">
           <CardDescription>
-            开关仅控制 TokenShop 资源状态。暂停不会撤销上游授权。
+            开关仅控制 TokenShop
+            资源状态。新渠道默认禁用，开关不会改变上游渠道状态或撤销授权。
           </CardDescription>
           {(notice || change.error || change.isPending) && (
             <p role="status">
@@ -218,9 +264,11 @@ export function SupplierCenter({ id, name }: { id: number; name: string }) {
             <Table>
               <TableHeader>
                 <TableRow>
-                  {["账号", "状态", "添加时间", "操作"].map((t) => (
-                    <TableHead key={t}>{t}</TableHead>
-                  ))}
+                  {["账号", "状态", "分组与渠道", "添加时间", "操作"].map(
+                    (t) => (
+                      <TableHead key={t}>{t}</TableHead>
+                    ),
+                  )}
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -229,7 +277,7 @@ export function SupplierCenter({ id, name }: { id: number; name: string }) {
                     <TableCell>
                       {v.Name}
                       <p className="text-xs text-muted-foreground">
-                        OpenAI · #{v.ID}
+                        {names[v.Provider] ?? "OpenAI"} · #{v.ID}
                       </p>
                     </TableCell>
                     <TableCell>
@@ -244,6 +292,22 @@ export function SupplierCenter({ id, name }: { id: number; name: string }) {
                       >
                         {labels[v.Status]}
                       </Badge>
+                    </TableCell>
+                    <TableCell>
+                      {v.ChannelID ? (
+                        <>
+                          <div>分组 #{v.GroupID}</div>
+                          <span className="text-xs text-muted-foreground">
+                            渠道 #{v.ChannelID}
+                          </span>
+                        </>
+                      ) : (
+                        <span>
+                          {v.Stage === "ready"
+                            ? "仅绑定分组"
+                            : (stages[v.Stage] ?? "—")}
+                        </span>
+                      )}
                     </TableCell>
                     <TableCell>
                       {new Date(v.Created).toLocaleString()}

@@ -87,4 +87,23 @@ Sub2API 0.2.30 可在未设置 SUB2API_ADMIN_API_KEY 时通过 SUB2API_ADMIN_JWT
 
 供应商在原浏览器登录后发起授权。Sub2API 处理 PKCE 和令牌交换。TokenShop 校验供应商、登录会话、分组和十分钟有效的一次性 state。创建的账号在 TokenShop 默认暂停。开关只改变本地状态，不控制上游调度或撤销授权。待核对时请按 tokenshop-会员编号-资源编号 在上游核实，避免重复授权。不要将用户令牌写入 TokenShop。
 
-使用 TestIdentity/ResourceOAuth 和专用 PostgreSQL 测试库验证模拟回调。此测试不代表真实服务商接受回调地址。Claude 和 Gemini 尚未开放。
+使用 TestIdentity/ResourceOAuth 和专用 PostgreSQL 测试库验证模拟回调。此测试不代表真实服务商接受回调地址。自动配置模式见下文。
+
+## 独立分组与渠道（联调功能，默认关闭）
+
+启用前先在隔离测试环境核验客户端授权范围及使用许可。旧模式仅支持 OpenAI 固定分组。设置 TS_AUTO_PROVISION=true 后，每个新账号使用独立分组，原有资源不迁移。不要在授权中途切换模式。
+
+| 系统 | 服务端配置 |
+| --- | --- |
+| TokenShop | APP_ORIGIN 使用 HTTPS，OAuth 回调为该来源加 /，代理不得记录回调查询参数 |
+| Sub2API | SUB2API_URL、SUB2API_ADMIN_API_KEY 或 SUB2API_ADMIN_JWT，有创建专属组、账号和受限用户的权限。标准模式，需要支持服务用户登录和创建分组密钥 |
+| New API | NEW_API_URL、NEW_API_USER_ID、NEW_API_ACCESS_TOKEN，需有渠道写权限。New API 容器必须能访问 SUB2API_URL |
+| OpenAI | TS_OPENAI_MODELS，沿用 Sub2API 原生授权 |
+| Claude | TS_ANTHROPIC_CLIENT_ID、TS_ANTHROPIC_CLIENT_SECRET、TS_ANTHROPIC_MODELS |
+| Gemini | TS_GEMINI_CLIENT_ID、TS_GEMINI_CLIENT_SECRET、TS_GEMINI_MODELS。Compose 将同一客户端传给 Sub2API，使用 AI Studio 模式 |
+
+每个 MODELS 填写该平台获准使用的模型名，多个以英文逗号分隔。不要使用第三方客户端标识代替自有授权。缺少配置时对应入口禁用。Sub2API 0.2.30 内置 Claude、Gemini 流程无法自定义商城回调。这里由 TokenShop 生成 PKCE、验证会话及一次性 state、交换令牌，再将凭证经服务端管理接口交给 Sub2API。TokenShop 不将供应商访问令牌或刷新令牌写入数据库。须使用获准的客户端和回调，确认服务商支持所需权限及刷新方式。未实测真实用户授权、刷新和推理。
+
+系统按顺序创建专属分组、OAuth 账号、仅允许该组的零余额服务用户、分组密钥、独立渠道。New API 使用 ts_会员编号_资源编号 作为独立渠道分组，初始状态禁用。上线前须单独核验服务用户额度、路由和计费。供应商开关只修改本地状态。不要将测试渠道直接加入公共组。
+
+跨系统写入不能由单个数据库事务回滚。出现超时或异常时，系统保留阶段和已确认的编号，停止自动创建，不重复使用授权码。管理员在系统集成页按 tokenshop-会员编号-资源编号 核对上游，必要时手动回收未完成资源。暂无自动清理或补偿任务。

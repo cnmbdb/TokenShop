@@ -2,11 +2,13 @@ package main
 
 import (
 	"database/sql"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -84,6 +86,7 @@ func TestIdentity(t *testing.T) {
 	for _, path := range []string{"users", "roles", "audit", "demo/verify?scenario=normal"} {
 		call(memberCookie, path, "", 403)
 	}
+	call(memberCookie, "provisioning", "", 403)
 	call(memberCookie, "integrations/new-api", "{}", 403)
 	call(memberCookie, "users", `{"ID":2,"RoleID":2,"Enabled":true}`, 403)
 	admin := login(`{"Email":"owner@example.test","Password":"owner-test-pass"}`)
@@ -113,6 +116,7 @@ func TestIdentity(t *testing.T) {
 	review(3, "approved", "", 204)
 	// Keep the mock scoped to this test so live upstream checks still use their real configuration.
 	t.Run("ResourceOAuth", func(t *testing.T) {
+		t.Setenv("TS_AUTO_PROVISION", "false")
 		mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Header.Get("x-api-key") != "test-key" {
 				t.Error("missing key")
@@ -158,8 +162,94 @@ func TestIdentity(t *testing.T) {
 		}
 	})
 
+	for i, provider := range []string{"anthropic", "gemini"} {
+		t.Run(provider, func(t *testing.T) {
+			id := 100 + i
+			var challenge string
+			mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasPrefix(r.URL.Path, "/api/v1/admin") && r.Header.Get("x-api-key") != "sub-secret" {
+					t.Error("sub auth")
+				}
+				var input map[string]any
+				if r.Header.Get("Content-Type") == "application/json" {
+					json.NewDecoder(r.Body).Decode(&input)
+				}
+				switch r.URL.Path {
+				case "/token":
+					verifier := r.FormValue("code_verifier")
+					if input != nil {
+						verifier, _ = input["code_verifier"].(string)
+					}
+					if verifier == "" || base64.RawURLEncoding.EncodeToString(digest(verifier)) != challenge {
+						t.Error("PKCE mismatch")
+					}
+					fmt.Fprint(w, `{"access_token":"access","refresh_token":"refresh","expires_in":3600}`)
+				case "/api/v1/admin/groups":
+					if input["is_exclusive"] != true || input["platform"] != provider {
+						t.Error("group")
+					}
+					fmt.Fprintf(w, `{"code":0,"data":{"id":%d,"platform":"%s","is_exclusive":true}}`, id, provider)
+				case "/api/v1/admin/accounts":
+					if input["platform"] != provider || fmt.Sprint(input["group_ids"]) != fmt.Sprintf("[%d]", id) {
+						t.Error("account")
+					}
+					fmt.Fprintf(w, `{"code":0,"data":{"id":%d,"platform":"%s"}}`, id, provider)
+				case "/api/v1/admin/users":
+					if fmt.Sprint(input["allowed_groups"]) != fmt.Sprintf("[%d]", id) {
+						t.Error("permissions")
+					}
+					fmt.Fprintf(w, `{"code":0,"data":{"id":%d}}`, id)
+				case "/api/v1/auth/login":
+					fmt.Fprint(w, `{"data":{"access_token":"service"}}`)
+				case "/api/v1/keys":
+					if r.Header.Get("Authorization") != "Bearer service" {
+						t.Error("service key")
+					}
+					fmt.Fprintf(w, `{"data":{"id":%d,"group_id":%d,"key":"routing-key"}}`, id, id)
+				case "/api/channel/":
+					ch := input["channel"].(map[string]any)
+					if ch["key"] != "routing-key" || ch["status"] != float64(2) || ch["type"] != float64(providers[provider].Channel) || r.Header.Get("New-Api-User") != "1" {
+						t.Error("channel")
+					}
+					fmt.Fprintf(w, `{"success":true,"data":{"id":%d}}`, id)
+				default:
+					t.Error("unexpected route")
+				}
+			}))
+			defer mock.Close()
+			original := providers[provider]
+			spec := original
+			spec.Token = mock.URL + "/token"
+			providers[provider] = spec
+			defer func() { providers[provider] = original }()
+			t.Setenv("TS_AUTO_PROVISION", "true")
+			for _, k := range []string{"CLIENT_ID", "CLIENT_SECRET", "MODELS"} {
+				t.Setenv("TS_"+strings.ToUpper(provider)+"_"+k, "test")
+			}
+			t.Setenv("SUB2API_URL", mock.URL)
+			t.Setenv("SUB2API_ADMIN_API_KEY", "sub-secret")
+			t.Setenv("NEW_API_URL", mock.URL)
+			t.Setenv("NEW_API_ACCESS_TOKEN", "new-secret")
+			t.Setenv("NEW_API_USER_ID", "1")
+			var start struct{ URL string }
+			json.Unmarshal(call(memberCookie, "center/start", fmt.Sprintf(`{"Name":"demo","Provider":"%s"}`, provider), 200).Body.Bytes(), &start)
+			link, _ := url.Parse(start.URL)
+			challenge = link.Query().Get("code_challenge")
+			cb := fmt.Sprintf(`{"State":"%s","Code":"example"}`, link.Query().Get("state"))
+			call(memberCookie, "center/finish", cb, 204)
+			call(memberCookie, "center/finish", cb, 409)
+			var count int
+			if err := scoped.QueryRow("SELECT count(*) FROM supplier_resources WHERE provider=$1 AND group_id=$2 AND channel_id=$2 AND status='paused' AND upstream_session IS NULL", provider, id).Scan(&count); err != nil || count != 1 {
+				t.Fatal("binding missing", err)
+			}
+		})
+	}
 	call(memberCookie, "suppliers", "", 403)
 	apply(4, 409)
+	var mappings []map[string]any
+	if json.Unmarshal(call(admin, "provisioning", "", 200).Body.Bytes(), &mappings) != nil || len(mappings) != 2 {
+		t.Fatal("expected two automatic bindings")
+	}
 	review(4, "suspended", "check", 204)
 	call(memberCookie, "center/enable", `{"ID":1}`, 403)
 	apply(5, 409)

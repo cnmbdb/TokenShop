@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
+
 	"os"
 	"strconv"
 	"strings"
@@ -17,11 +17,13 @@ import (
 )
 
 type resource struct {
-	ID           int64
-	Name, Status string
-	Created      time.Time
+	ID                            int64
+	Name, Status, Provider, Stage string
+	GroupID, ChannelID            int64
+	Created                       time.Time
 }
 type summary struct {
+	Providers                                 map[string]bool
 	Today, Yesterday, Pending, Settled, Total string
 	Enabled                                   bool
 	Accounts                                  []resource
@@ -29,7 +31,7 @@ type summary struct {
 
 func groupID() int64 { n, _ := strconv.ParseInt(os.Getenv("SUB2API_OAUTH_GROUP_ID"), 10, 64); return n }
 func (a *app) enabled() bool {
-	return a.secure && groupID() > 0 && os.Getenv("SUB2API_URL") != "" && (os.Getenv("SUB2API_ADMIN_API_KEY") != "" || os.Getenv("SUB2API_ADMIN_JWT") != "")
+	return a.secure && os.Getenv("SUB2API_URL") != "" && (os.Getenv("SUB2API_ADMIN_API_KEY") != "" || os.Getenv("SUB2API_ADMIN_JWT") != "")
 }
 func approved(w http.ResponseWriter, tx *sql.Tx, u User) bool {
 	var ok bool
@@ -46,7 +48,10 @@ func (a *app) center(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u User)
 	if !approved(w, tx, u) {
 		return
 	}
-	v := summary{Enabled: a.enabled(), Accounts: []resource{}}
+	v := summary{Providers: map[string]bool{}, Enabled: a.enabled() && ready("openai"), Accounts: []resource{}}
+	for p := range providers {
+		v.Providers[p] = a.enabled() && ready(p)
+	}
 	e := tx.QueryRow(`WITH entries AS (SELECT amount,status,(now() AT TIME ZONE 'Asia/Shanghai')::date-(earned_at AT TIME ZONE 'Asia/Shanghai')::date AS days FROM supplier_earnings WHERE owner_id=$1 AND earned_at<=now())
  SELECT coalesce(sum(amount) FILTER(WHERE days=0),0),coalesce(sum(amount) FILTER(WHERE days=1),0),
  coalesce(sum(amount) FILTER(WHERE status='pending'),0),coalesce(sum(amount) FILTER(WHERE status='settled'),0),coalesce(sum(amount),0) FROM entries`, u.ID).Scan(&v.Today, &v.Yesterday, &v.Pending, &v.Settled, &v.Total)
@@ -54,7 +59,7 @@ func (a *app) center(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u User)
 		internal(w, e)
 		return
 	}
-	rows, e := tx.Query(`SELECT id,name,CASE WHEN status='pending' AND expires<=now() THEN 'expired' ELSE status END,created_at FROM supplier_resources WHERE owner_id=$1 AND status<>'cancelled' ORDER BY id DESC`, u.ID)
+	rows, e := tx.Query(`SELECT id,name,CASE WHEN status='pending' AND expires<=now() THEN 'expired' ELSE status END,created_at,provider,stage,group_id,coalesce(channel_id,0) FROM supplier_resources WHERE owner_id=$1 AND status<>'cancelled' ORDER BY id DESC`, u.ID)
 	if e != nil {
 		internal(w, e)
 		return
@@ -62,7 +67,7 @@ func (a *app) center(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u User)
 	defer rows.Close()
 	for rows.Next() {
 		var item resource
-		if e = rows.Scan(&item.ID, &item.Name, &item.Status, &item.Created); e != nil {
+		if e = rows.Scan(&item.ID, &item.Name, &item.Status, &item.Created, &item.Provider, &item.Stage, &item.GroupID, &item.ChannelID); e != nil {
 			internal(w, e)
 			return
 		}
@@ -78,10 +83,11 @@ func (a *app) center(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u User)
 type oauthReply struct {
 	Code *int
 	Data struct {
-		URL      string `json:"auth_url"`
-		Session  string `json:"session_id"`
-		ID       int64
-		Platform string
+		URL       string `json:"auth_url"`
+		Session   string `json:"session_id"`
+		ID        int64
+		Exclusive bool `json:"is_exclusive"`
+		Platform  string
 	}
 }
 
@@ -91,7 +97,7 @@ func oauthCall(ctx context.Context, path string, data any) (oauthReply, error) {
 	if e != nil {
 		return out, e
 	}
-	req, e := http.NewRequestWithContext(ctx, "POST", strings.TrimRight(os.Getenv("SUB2API_URL"), "/")+"/api/v1/admin/openai/"+path, bytes.NewReader(b))
+	req, e := http.NewRequestWithContext(ctx, "POST", strings.TrimRight(os.Getenv("SUB2API_URL"), "/")+"/api/v1/admin/"+path, bytes.NewReader(b))
 	if e != nil {
 		return out, e
 	}
@@ -107,7 +113,7 @@ func oauthCall(ctx context.Context, path string, data any) (oauthReply, error) {
 		return out, e
 	}
 	defer res.Body.Close()
-	if res.StatusCode != 200 || json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&out) != nil || out.Code == nil || *out.Code != 0 {
+	if (res.StatusCode != 200 && res.StatusCode != 201) || json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&out) != nil || out.Code == nil || *out.Code != 0 {
 		return out, errors.New("sub2api oauth failed")
 	}
 	return out, nil
@@ -117,8 +123,8 @@ func (a *app) resources(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u Us
 		return
 	}
 	var in struct {
-		ID                int64
-		Name, Code, State string
+		ID                          int64
+		Name, Code, State, Provider string
 	}
 	if !decode(w, r, &in) {
 		return
@@ -145,26 +151,43 @@ func (a *app) resources(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u Us
 			internal(w, e)
 			return
 		}
-		result, e := oauthCall(r.Context(), "generate-auth-url", map[string]string{"redirect_uri": redirect})
-		target, err := url.Parse(result.Data.URL)
-		if e != nil || err != nil || target.Scheme != "https" || target.Host != "auth.openai.com" || target.User != nil || target.Query().Get("state") == "" || target.Query().Get("redirect_uri") != redirect || result.Data.Session == "" {
-			fail(w, 502, "未获得有效授权链接，请检查 Sub2API 权限和回调设置")
+		p := in.Provider
+		if p == "" {
+			p = "openai"
+		}
+		if !ready(p) {
+			fail(w, 409, "该服务商尚未配置")
 			return
 		}
-		_, e = a.db.Exec(`INSERT INTO supplier_resources(owner_id,name,group_id,status,state_digest,session_digest,upstream_session) VALUES($1,$2,$3,'pending',$4,$5,$6)`, u.ID, name, groupID(), digest(target.Query().Get("state")), token(r), result.Data.Session)
+		link, state, session, e := authorize(r.Context(), p, redirect)
+		if e != nil {
+			fail(w, 502, "未获得有效授权链接")
+			return
+		}
+		group := groupID()
+		if automatic() {
+			group = 0
+		}
+		_, e = a.db.Exec(`INSERT INTO supplier_resources(owner_id,name,group_id,status,state_digest,session_digest,upstream_session,provider,automatic,stage) VALUES($1,$2,$3,'pending',$4,$5,$6,$7,$8,'authorization')`, u.ID, name, group, digest(state), token(r), session, p, automatic())
 		if e != nil {
 			internal(w, e)
 			return
 		}
-		respond(w, map[string]string{"url": target.String()})
+		respond(w, map[string]string{"url": link})
 	case "finish":
 		if in.Code == "" || in.State == "" {
 			fail(w, 400, "回调参数不完整")
 			return
 		}
 		var id int64
-		var session string
-		e := tx.QueryRow(`SELECT id,upstream_session FROM supplier_resources WHERE owner_id=$1 AND state_digest=$2 AND session_digest=$3 AND expires>now() AND status='pending' AND group_id=$4 FOR UPDATE`, u.ID, digest(in.State), token(r), groupID()).Scan(&id, &session)
+		var session, p string
+		var auto bool
+		var group int64
+		e := tx.QueryRow(`SELECT id,upstream_session,provider,automatic,group_id FROM supplier_resources WHERE owner_id=$1 AND state_digest=$2 AND session_digest=$3 AND expires>now() AND status='pending' FOR UPDATE`, u.ID, digest(in.State), token(r)).Scan(&id, &session, &p, &auto, &group)
+		if e == nil && (auto != automatic() || !ready(p) || (!auto && group != groupID())) {
+			fail(w, 409, "配置已更新，请重新授权")
+			return
+		}
 		if e == sql.ErrNoRows {
 			fail(w, 409, "授权已过期、已使用或登录会话不匹配")
 			return
@@ -182,14 +205,10 @@ func (a *app) resources(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u Us
 			internal(w, e)
 			return
 		}
-		result, e := oauthCall(r.Context(), "create-from-oauth", map[string]any{"code": in.Code, "state": in.State, "session_id": session, "redirect_uri": redirect, "name": fmt.Sprintf("tokenshop-%d-%d", u.ID, id), "concurrency": 1, "group_ids": []int64{groupID()}})
-		if e != nil || result.Data.ID < 1 || result.Data.Platform != "openai" {
-			fail(w, 502, "授权结果待核对，请联系管理员，勿重复添加")
-			return
-		}
-		_, e = a.db.Exec("UPDATE supplier_resources SET upstream_id=$1,status='paused' WHERE id=$2", result.Data.ID, id)
-		if e != nil {
-			internal(w, e)
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 80*time.Second)
+		defer cancel()
+		if e = a.provision(ctx, id, u.ID, group, p, session, in.Code, in.State, redirect, auto); e != nil {
+			fail(w, 502, "授权或配置待核对，请联系管理员，勿重复添加")
 			return
 		}
 		w.WriteHeader(204)
