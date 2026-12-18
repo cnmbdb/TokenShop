@@ -24,6 +24,7 @@ import {
   Clock,
   ChartNoAxesCombined,
   BadgeCheck,
+  Trash2,
 } from "lucide-react";
 import {
   Tabs,
@@ -352,17 +353,32 @@ export function SupplierCenter({ id, name }: { id: number; name: string }) {
                       ) : v.Status === "checking" ? (
                         "联系管理员"
                       ) : (
-                        <Switch
-                          aria-label={v.Name}
-                          checked={v.Status === "active"}
-                          disabled={change.isPending}
-                          onCheckedChange={(on) =>
-                            change.mutate({
-                              action: on ? "enable" : "pause",
-                              body: { ID: v.ID },
-                            })
-                          }
-                        />
+                        <div className="flex items-center gap-2">
+                          <Switch
+                            aria-label={v.Name}
+                            checked={v.Status === "active"}
+                            disabled={change.isPending}
+                            onCheckedChange={(on) =>
+                              change.mutate({
+                                action: on ? "enable" : "pause",
+                                body: { ID: v.ID },
+                              })
+                            }
+                          />
+                          <Button
+                            size="icon-sm"
+                            variant="ghost"
+                            className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                            aria-label={`删除 ${v.Name}`}
+                            disabled={change.isPending}
+                            onClick={() => {
+                              if (window.confirm(`确定删除算力账号“${v.Name}”吗？此操作会同步删除 Sub2API 账号。`))
+                                change.mutate({ action: "delete", body: { ID: v.ID } });
+                            }}
+                          >
+                            <Trash2 size={16} />
+                          </Button>
+                        </div>
                       )}
                     </TableCell>
                   </TableRow>

@@ -106,6 +106,24 @@ type oauthReply struct {
 	}
 }
 
+func sub2apiRequest(ctx context.Context, method, path string, data any) error {
+	var body io.Reader
+	if data != nil {
+		b, err := json.Marshal(data)
+		if err != nil { return err }
+		body = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(os.Getenv("SUB2API_URL"), "/")+"/api/v1/admin/"+strings.TrimLeft(path, "/"), body)
+	if err != nil { return err }
+	if data != nil { req.Header.Set("Content-Type", "application/json") }
+	if k := os.Getenv("SUB2API_ADMIN_API_KEY"); k != "" { req.Header.Set("x-api-key", k) } else { req.Header.Set("Authorization", "Bearer "+os.Getenv("SUB2API_ADMIN_JWT")) }
+	res, err := (&http.Client{Timeout: 12 * time.Second}).Do(req)
+	if err != nil { return err }
+	defer res.Body.Close()
+	if res.StatusCode < 200 || res.StatusCode >= 300 { return errors.New("sub2api account operation failed") }
+	return nil
+}
+
 func oauthCall(ctx context.Context, path string, data any) (oauthReply, error) {
 	var out oauthReply
 	b, e := json.Marshal(data)
@@ -294,13 +312,38 @@ func (a *app) resources(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u Us
 		}
 		w.WriteHeader(204)
 	default:
-		transitions := map[string][2]string{"pause": {"active", "paused"}, "enable": {"paused", "active"}, "cancel": {"pending", "cancelled"}}
+		transitions := map[string][2]string{"pause": {"active", "paused"}, "enable": {"paused", "active"}, "delete": {"paused", "cancelled"}, "cancel": {"pending", "cancelled"}}
 		pair, ok := transitions[action]
+		if action == "delete" { pair, ok = [2]string{"active", "cancelled"}, true }
 		if !ok {
 			fail(w, 404, "未知操作")
 			return
 		}
-		res, e := tx.Exec("UPDATE supplier_resources SET status=$1,health='待检查',checked_at=NULL,state_digest=NULL,session_digest=NULL,upstream_session=NULL WHERE owner_id=$2 AND id=$3 AND status=$4", pair[1], u.ID, in.ID, pair[0])
+		var upstreamID int64
+		var e error
+		query := "SELECT coalesce(upstream_id,0) FROM supplier_resources WHERE owner_id=$1 AND id=$2 AND status=$3"
+		args := []any{u.ID, in.ID, pair[0]}
+		if action == "delete" { query, args = "SELECT coalesce(upstream_id,0) FROM supplier_resources WHERE owner_id=$1 AND id=$2 AND status IN ('active','paused')", []any{u.ID, in.ID} }
+		if e = tx.QueryRow(query, args...).Scan(&upstreamID); e != nil {
+			if e == sql.ErrNoRows { fail(w, 409, "账号状态已变化"); return }
+			internal(w, e); return
+		}
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 15*time.Second)
+		defer cancel()
+		if upstreamID > 0 {
+			if action == "delete" {
+				e = sub2apiRequest(ctx, http.MethodDelete, fmt.Sprintf("accounts/%d", upstreamID), nil)
+			} else {
+				status := "inactive"
+				if action == "enable" { status = "active" }
+				e = sub2apiRequest(ctx, http.MethodPut, fmt.Sprintf("accounts/%d", upstreamID), map[string]any{"status": status})
+			}
+			if e != nil { fail(w, 502, "Sub2API 同步失败，TokenShop 未修改"); return }
+		}
+		update := "UPDATE supplier_resources SET status=$1,health='待检查',checked_at=NULL,state_digest=NULL,session_digest=NULL,upstream_session=NULL WHERE owner_id=$2 AND id=$3 AND status=$4"
+		updateArgs := []any{pair[1], u.ID, in.ID, pair[0]}
+		if action == "delete" { update = "UPDATE supplier_resources SET status=$1,health='待检查',checked_at=NULL,state_digest=NULL,session_digest=NULL,upstream_session=NULL WHERE owner_id=$2 AND id=$3 AND status IN ('active','paused')"; updateArgs = []any{pair[1], u.ID, in.ID} }
+		res, e := tx.Exec(update, updateArgs...)
 		if e != nil {
 			internal(w, e)
 			return
