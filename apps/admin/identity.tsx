@@ -42,6 +42,7 @@ const grants: Record<string, string> = {
   "users.manage": "管理账号",
   "roles.manage": "管理角色",
   "integrations.manage": "系统集成",
+  "pool.manage": "管理算力资源池",
   "suppliers.review": "供应商审核",
 };
 export async function api<T>(path: string, body?: unknown): Promise<T> {

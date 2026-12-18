@@ -1,3 +1,5 @@
+import { Pool } from "./pool";
+import { Server } from "lucide-react";
 import { Suppliers } from "./suppliers";
 import { Store } from "lucide-react";
 import { Integrations } from "./integrations";
@@ -35,6 +37,7 @@ const menus = [
     icon: LayoutDashboard,
   },
   { perm: "verify.read", id: "verify", name: "来源核对", icon: ScanLine },
+  { id: "pool", name: "算力资源池", icon: Server, perm: "pool.manage" },
   { id: "users", name: "账号管理", icon: Users, perm: "users.read" },
   { id: "roles", name: "角色权限", icon: Shield, perm: "roles.manage" },
   {
@@ -206,7 +209,9 @@ function App({ user }: { user: User }) {
           </div>
         </header>
         <main className="mx-auto max-w-7xl space-y-6 p-4 py-7 lg:p-9">
-          {page.id === "suppliers" ? (
+          {page.id === "pool" ? (
+            <Pool />
+          ) : page.id === "suppliers" ? (
             <Suppliers user={user} review />
           ) : page.id === "integrations" ? (
             <Integrations />

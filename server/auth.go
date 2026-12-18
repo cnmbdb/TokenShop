@@ -269,6 +269,9 @@ func (a *app) handler() http.Handler {
 	m.HandleFunc("GET /api/demo/verify", a.guard("verify.read", func(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u User) { preview(w, r) }))
 	m.HandleFunc("GET /api/users", a.guard("users.read", listUsers))
 	m.HandleFunc("POST /api/users", a.guard("users.manage", saveUser))
+	m.HandleFunc("GET /api/pool", a.guard("pool.manage", listPool))
+	m.HandleFunc("POST /api/pool", a.guard("pool.manage", a.poolAction))
+	m.HandleFunc("POST /api/pool/dispatch", a.guard("pool.manage", dispatch))
 	m.HandleFunc("GET /api/provisioning", a.guard("integrations.manage", provisioning))
 	m.HandleFunc("POST /api/integrations/{provider}", a.guard("integrations.manage", probeIntegration))
 	m.HandleFunc("GET /api/roles", a.guard("roles.manage", listRoles))
@@ -321,6 +324,7 @@ func main() {
 		log.Fatal("set APP_ORIGIN to HTTPS origin or http://127.0.0.1:5173")
 	}
 	a := app{db, origin, secure}
+	go a.monitor()
 	listen := "127.0.0.1:8080"
 	var handler http.Handler = a.handler()
 	if os.Getenv("TOKSHOP_CONTAINER") == "1" {

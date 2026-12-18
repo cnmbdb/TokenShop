@@ -219,7 +219,7 @@ func (a *app) resources(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u Us
 			fail(w, 404, "未知操作")
 			return
 		}
-		res, e := tx.Exec("UPDATE supplier_resources SET status=$1,state_digest=NULL,session_digest=NULL,upstream_session=NULL WHERE owner_id=$2 AND id=$3 AND status=$4", pair[1], u.ID, in.ID, pair[0])
+		res, e := tx.Exec("UPDATE supplier_resources SET status=$1,health='待检查',checked_at=NULL,state_digest=NULL,session_digest=NULL,upstream_session=NULL WHERE owner_id=$2 AND id=$3 AND status=$4", pair[1], u.ID, in.ID, pair[0])
 		if e != nil {
 			internal(w, e)
 			return
@@ -228,6 +228,6 @@ func (a *app) resources(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u Us
 			fail(w, 409, "账号状态已变化")
 			return
 		}
-		done(w, tx, audit(tx, u.ID, "算力账号 "+action, fmt.Sprint(in.ID)))
+		a.afterChange(w, tx, in.ID, audit(tx, u.ID, "算力账号 "+action, fmt.Sprint(in.ID)))
 	}
 }

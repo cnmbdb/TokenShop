@@ -250,8 +250,8 @@ export function SupplierCenter({ id, name }: { id: number; name: string }) {
         </CardHeader>
         <CardContent className="grid min-w-0 gap-3">
           <CardDescription>
-            开关仅控制 TokenShop
-            资源状态。新渠道默认禁用，开关不会改变上游渠道状态或撤销授权。
+            供应商开关与平台准入共同控制
+            派单。独立渠道通过健康检查后联动启用，暂停不会撤销授权。
           </CardDescription>
           {(notice || change.error || change.isPending) && (
             <p role="status">

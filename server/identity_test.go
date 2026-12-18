@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -250,6 +251,96 @@ func TestIdentity(t *testing.T) {
 	if json.Unmarshal(call(admin, "provisioning", "", 200).Body.Bytes(), &mappings) != nil || len(mappings) != 2 {
 		t.Fatal("expected two automatic bindings")
 	}
+	call(memberCookie, "pool", "", 403)
+	call(memberCookie, "pool/dispatch", "{}", 403)
+	t.Run("pool", func(t *testing.T) {
+		var nodes []node
+		if e := json.Unmarshal(call(admin, "pool", "", 200).Body.Bytes(), &nodes); e != nil || len(nodes) != 2 {
+			t.Fatalf("nodes %v %v", nodes, e)
+		}
+		var remote *httptest.Server
+		var statuses [2]atomic.Int32
+		var cooling atomic.Bool
+		for i := range statuses {
+			statuses[i].Store(2)
+		}
+		remote = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			for i, v := range nodes {
+				switch r.URL.Path {
+				case fmt.Sprintf("/api/v1/admin/accounts/%d", v.Account):
+					if r.Header.Get("x-api-key") != "sub" {
+						t.Error("sub credentials")
+					}
+					fmt.Fprintf(w, `{"code":0,"data":{"id":%d,"platform":"%s","status":"active","schedulable":%t,"group_ids":[%d]}}`, v.Account, v.Provider, !cooling.Load(), v.Group)
+					return
+				case fmt.Sprintf("/api/channel/%d", v.Channel):
+					fmt.Fprintf(w, `{"success":true,"data":{"id":%d,"type":%d,"name":"tokenshop-%d-%d","group":"ts_%d_%d","models":"demo","status":%d,"base_url":"%s"}}`, v.Channel, providers[v.Provider].Channel, v.Owner, v.ID, v.Owner, v.ID, statuses[i].Load(), remote.URL)
+					return
+				case fmt.Sprintf("/api/channel/%d/status", v.Channel):
+					var input struct{ Status int32 }
+					if r.Method != "POST" || r.Header.Get("Authorization") != "Bearer test" || json.NewDecoder(r.Body).Decode(&input) != nil {
+						t.Error("status")
+					}
+					statuses[i].Store(input.Status)
+					fmt.Fprint(w, `{"success":true,"data":true}`)
+					return
+				}
+			}
+			t.Error("unexpected route")
+		}))
+		defer remote.Close()
+		t.Setenv("SUB2API_URL", remote.URL)
+		t.Setenv("SUB2API_ADMIN_API_KEY", "sub")
+		t.Setenv("NEW_API_URL", remote.URL)
+		t.Setenv("NEW_API_ACCESS_TOKEN", "test")
+		for i, v := range nodes {
+			call(memberCookie, "center/enable", fmt.Sprintf(`{"ID":%d}`, v.ID), 204)
+			if statuses[i].Load() != 2 {
+				t.Fatal("admitted too early")
+			}
+			call(admin, "pool", fmt.Sprintf(`{"ID":%d,"Enabled":true}`, v.ID), 204)
+			if statuses[i].Load() != 1 {
+				t.Fatal("failed to enable")
+			}
+		}
+		pick := func(key string, want int) int64 {
+			w := call(admin, "pool/dispatch", fmt.Sprintf(`{"Model":"demo","Request":"request-%s"}`, key), want)
+			var d assignment
+			json.Unmarshal(w.Body.Bytes(), &d)
+			return d.Resource
+		}
+		first := pick("a", 200)
+		if first == 0 || pick("a", 200) != first {
+			t.Fatal("replay")
+		}
+		second := pick("b", 200)
+		if first == second {
+			t.Fatal("busy account selected")
+		}
+		pick("c", 409)
+		for _, key := range []string{"a", "b"} {
+			call(admin, "pool/dispatch", fmt.Sprintf(`{"Release":true,"Request":"request-%s"}`, key), 204)
+		}
+		pick("a", 409)
+		if pick("d", 200) != first {
+			t.Fatal("round robin")
+		}
+		cooling.Store(true)
+		for i, v := range nodes {
+			call(admin, "pool", fmt.Sprintf(`{"ID":%d}`, v.ID), 204)
+			if statuses[i].Load() != 2 {
+				t.Fatal("health gate")
+			}
+		}
+		pick("e", 409)
+		cooling.Store(false)
+		v := nodes[0]
+		call(admin, "pool", fmt.Sprintf(`{"ID":%d}`, v.ID), 204)
+		call(memberCookie, "center/pause", fmt.Sprintf(`{"ID":%d}`, v.ID), 204)
+		if statuses[0].Load() != 2 {
+			t.Fatal("supplier pause")
+		}
+	})
 	review(4, "suspended", "check", 204)
 	call(memberCookie, "center/enable", `{"ID":1}`, 403)
 	apply(5, 409)
