@@ -30,8 +30,23 @@ type summary struct {
 }
 
 func groupID() int64 { n, _ := strconv.ParseInt(os.Getenv("SUB2API_OAUTH_GROUP_ID"), 10, 64); return n }
+
+// oauthRedirectURI must match Sub2API/OpenAI's registered Codex callback.
+// Sub2API uses a local callback URL and the browser remains on that URL after
+// authorization, so the user can paste its code/state back into TokenShop.
+func oauthRedirectURI() string {
+	if v := strings.TrimSpace(os.Getenv("SUB2API_OAUTH_REDIRECT_URI")); v != "" {
+		return v
+	}
+	return "http://localhost:1455/auth/callback"
+}
+func localDevOrigin(origin string) bool {
+	return origin == "http://127.0.0.1:5173" || origin == "http://localhost:5173"
+}
 func (a *app) enabled() bool {
-	return a.secure && os.Getenv("SUB2API_URL") != "" && (os.Getenv("SUB2API_ADMIN_API_KEY") != "" || os.Getenv("SUB2API_ADMIN_JWT") != "")
+	// HTTPS is required in production, but the local dev compose uses the
+	// loopback origin so OAuth can be exercised against the local Sub2API.
+	return (a.secure || localDevOrigin(a.origin)) && os.Getenv("SUB2API_URL") != "" && (os.Getenv("SUB2API_ADMIN_API_KEY") != "" || os.Getenv("SUB2API_ADMIN_JWT") != "")
 }
 func approved(w http.ResponseWriter, tx *sql.Tx, u User) bool {
 	var ok bool
@@ -136,7 +151,7 @@ func (a *app) resources(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u Us
 		return
 	}
 	action := r.PathValue("action")
-	redirect := a.origin + "/"
+	redirect := oauthRedirectURI()
 	if action == "start" || action == "finish" {
 		if !a.enabled() {
 			fail(w, 409, "尚未配置授权")
