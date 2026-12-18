@@ -1,0 +1,8 @@
+@import "tailwindcss";
+@theme {
+  --color-card: white;
+  --color-card-foreground: #171717;
+}
+* {
+  border-color: #e4e4e7;
+}
