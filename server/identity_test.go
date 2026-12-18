@@ -84,6 +84,7 @@ func TestIdentity(t *testing.T) {
 	for _, path := range []string{"users", "roles", "audit", "demo/verify?scenario=normal"} {
 		call(memberCookie, path, "", 403)
 	}
+	call(memberCookie, "integrations/new-api", "{}", 403)
 	call(memberCookie, "users", `{"ID":2,"RoleID":2,"Enabled":true}`, 403)
 	admin := login(`{"Email":"owner@example.test","Password":"owner-test-pass"}`)
 	call(admin, "users", `{"ID":1,"RoleID":1,"Enabled":false}`, 403)
@@ -122,6 +123,17 @@ func TestIdentity(t *testing.T) {
 	staff = login(strings.Replace(credentials, "member-test-pass", "changed-test-pass", 1))
 	call(admin, "users", fmt.Sprintf(`{"ID":%d,"Revoke":true}`, id), 204)
 	call(staff, "me", "", 401)
+	call(memberCookie, "integrations/sub2api", "{}", 401)
+	if os.Getenv("TEST_LIVE_UPSTREAMS") == "1" {
+		for _, name := range []string{"sub2api", "new-api"} {
+			var result struct{ Status string }
+			resp := call(admin, "integrations/"+name, "{}", 200)
+			if json.Unmarshal(resp.Body.Bytes(), &result) != nil || result.Status != "已连接" {
+				t.Fatalf("%s: %s", name, result.Status)
+			}
+			t.Log(name, result.Status)
+		}
+	}
 	call(admin, "audit", "", 200)
 	call(admin, "logout", "{}", 204)
 	call(admin, "me", "", 401)

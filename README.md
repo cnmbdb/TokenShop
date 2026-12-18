@@ -66,3 +66,9 @@ cd apps/admin && npm ci && npm run dev -- --host 127.0.0.1 --strictPort
 点击测试连接会记录审计事件，分别读取分组或渠道。超时 5 秒，不跟随重定向。成功仅代表对应读取接口通过检查，实际派单和用量归属仍需独立验证。
 
 服务器单机部署见 [部署包说明](deploy/README.md)。
+
+### 真实上游联调
+
+Sub2API 0.2.30 可在未设置 SUB2API_ADMIN_API_KEY 时通过 SUB2API_ADMIN_JWT 传入临时管理员访问令牌（不含 Bearer 前缀）。登录令牌到期后需要更新。旧版密钥停止新建时，请使用官方权限管理密钥并核验分组读取范围。若出现合规确认提示，由实例管理员阅读并自行决定是否接受。程序不会自动确认。
+
+在隔离的测试环境设置 TEST_DATABASE_URL、两组服务端连接变量和 TEST_LIVE_UPSTREAMS=1 后，在 server 运行 `go test -count=1 -v -run TestIdentity`。检查登录、角色限制、真实分组和渠道读取。该测试不发送推理请求，不验证付费结算。不要使用生产数据库和生产凭证。

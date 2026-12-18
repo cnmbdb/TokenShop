@@ -11,6 +11,14 @@ import (
 func TestProbe(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/locked/api/v1/admin/groups/all":
+			w.WriteHeader(423)
+			io.WriteString(w, `{"code":"ADMIN_COMPLIANCE_ACK_REQUIRED"}`)
+		case "/jwt/api/v1/admin/groups/all":
+			if r.Header.Get("Authorization") != "Bearer jwt" || r.Header.Get("x-api-key") != "" {
+				t.Error("jwt")
+			}
+			io.WriteString(w, `{"code":0,"data":[]}`)
 		case "/api/v1/admin/groups/all":
 			if r.Header.Get("x-api-key") != "secret" {
 				t.Error("key")
@@ -32,6 +40,8 @@ func TestProbe(t *testing.T) {
 		s    upstream
 		want string
 	}{
+		{upstream{server.URL + "/jwt", "", "jwt", true}, "已连接"},
+		{upstream{server.URL + "/locked", "secret", "", true}, "请在 Sub2API 确认合规承诺"},
 		{upstream{}, "未配置"},
 		{upstream{server.URL, "secret", "", true}, "已连接"},
 		{upstream{server.URL, "secret", "7", false}, "已连接"},

@@ -19,7 +19,7 @@ type upstream struct {
 }
 
 func (s upstream) check(ctx context.Context) string {
-	if s.base == "" || s.key == "" {
+	if s.base == "" || (s.key == "" && (!s.sub || s.user == "")) {
 		return "未配置"
 	}
 	u, e := url.Parse(s.base)
@@ -38,7 +38,9 @@ func (s upstream) check(ctx context.Context) string {
 	if e != nil {
 		return "地址无效"
 	}
-	if s.sub {
+	if s.sub && s.key == "" && s.user != "" {
+		req.Header.Set("Authorization", "Bearer "+s.user)
+	} else if s.sub {
 		req.Header.Set("x-api-key", s.key)
 	} else {
 		req.Header.Set("Authorization", "Bearer "+s.key)
@@ -52,6 +54,12 @@ func (s upstream) check(ctx context.Context) string {
 	defer res.Body.Close()
 	if res.StatusCode == 401 || res.StatusCode == 403 {
 		return "鉴权失败"
+	}
+	if s.sub && res.StatusCode == 423 {
+		var issue struct{ Code string }
+		if json.NewDecoder(io.LimitReader(res.Body, 8192)).Decode(&issue) == nil && issue.Code == "ADMIN_COMPLIANCE_ACK_REQUIRED" {
+			return "请在 Sub2API 确认合规承诺"
+		}
 	}
 	if res.StatusCode != 200 {
 		return "HTTP " + strconv.Itoa(res.StatusCode)
@@ -85,7 +93,7 @@ func probeIntegration(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u User
 	var s upstream
 	switch name {
 	case "sub2api":
-		s = upstream{os.Getenv("SUB2API_URL"), os.Getenv("SUB2API_ADMIN_API_KEY"), "", true}
+		s = upstream{os.Getenv("SUB2API_URL"), os.Getenv("SUB2API_ADMIN_API_KEY"), os.Getenv("SUB2API_ADMIN_JWT"), true}
 	case "new-api":
 		s = upstream{os.Getenv("NEW_API_URL"), os.Getenv("NEW_API_ACCESS_TOKEN"), os.Getenv("NEW_API_USER_ID"), false}
 	default:
