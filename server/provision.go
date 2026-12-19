@@ -33,11 +33,14 @@ func ready(p string) bool {
 	if _, ok := providers[p]; !ok {
 		return false
 	}
-	if !automatic() {
-		return p == "openai" && groupID() > 0
+	if groupID() <= 0 && !automatic() {
+		return false
 	}
 	if p != "openai" && (config(p, "CLIENT_ID") == "" || config(p, "CLIENT_SECRET") == "") {
 		return false
+	}
+	if !automatic() {
+		return true
 	}
 	uid, _ := strconv.Atoi(os.Getenv("NEW_API_USER_ID"))
 	return uid > 0 && config(p, "MODELS") != "" && os.Getenv("NEW_API_URL") != "" && os.Getenv("NEW_API_ACCESS_TOKEN") != ""
