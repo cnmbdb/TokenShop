@@ -438,10 +438,12 @@ func (a *app) resources(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u Us
 			rescue, stop := context.WithTimeout(context.Background(), 12*time.Second)
 			defer stop()
 			_ = sub2apiRequest(rescue, "PUT", fmt.Sprintf("accounts/%d", account.Data.ID), map[string]string{"status": "inactive"})
+			w.Header().Set("X-Account-Submission", "review")
 			fail(w, 502, "上游已创建，本地记录失败，请联系管理员核对，勿重复添加")
 			return
 		}
 		if e = a.completePause(ctx, u.ID, resourceID); e != nil {
+			w.Header().Set("X-Account-Submission", "review")
 			fail(w, 502, "账号已创建，请关闭弹窗并在账号列表重试暂停，勿重复添加")
 			return
 		}
@@ -494,6 +496,7 @@ func (a *app) resources(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u Us
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 80*time.Second)
 		defer cancel()
 		if e = a.provision(ctx, id, u.ID, group, p, alias, session, in.Code, in.State, redirect, auto, in.ModelMapping, extra, fields); e != nil {
+			w.Header().Set("X-Account-Submission", "review")
 			fail(w, 502, "授权或配置待核对，请联系管理员，勿重复添加")
 			return
 		}

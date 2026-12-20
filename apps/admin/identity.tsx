@@ -50,6 +50,8 @@ const grants: Record<string, string> = {
   "pool.manage": "管理算力资源池",
   "suppliers.review": "供应商审核",
 };
+export class AccountReviewRequired extends Error {}
+
 export async function api<T>(path: string, body?: unknown): Promise<T> {
   const response = await fetch(
     "/api/" + path,
@@ -65,7 +67,10 @@ export async function api<T>(path: string, body?: unknown): Promise<T> {
   if (!response.ok) {
     if (response.status === 401 && path !== "login")
       window.dispatchEvent(new Event("session-ended"));
-    throw Error((await response.text()).slice(0, 150) || "请求失败");
+    const message = (await response.text()).slice(0, 150) || "请求失败";
+    if (response.headers.get("X-Account-Submission") === "review")
+      throw new AccountReviewRequired(message);
+    throw Error(message);
   }
   return response.status === 204 || response.status === 201
     ? (undefined as T)

@@ -510,7 +510,9 @@ func testIdentity(t *testing.T, live bool) {
 		}))
 		defer remote.Close()
 		t.Setenv("SUB2API_URL", remote.URL)
-		call(memberCookie, "center/manual", `{"Name":"retry","Provider":"kimi","Credentials":{"api_key":"demo"}}`, 502)
+		if got := call(memberCookie, "center/manual", `{"Name":"retry","Provider":"kimi","Credentials":{"api_key":"demo"}}`, 502).Header().Get("X-Account-Submission"); got != "review" {
+			t.Fatal("missing non-replayable response marker")
+		}
 		var id int64
 		if err := scoped.QueryRow("SELECT id FROM supplier_resources WHERE upstream_id=901 AND stage='pause' AND status='checking'").Scan(&id); err != nil {
 			t.Fatal(err)
