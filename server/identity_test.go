@@ -129,6 +129,24 @@ func testIdentity(t *testing.T, live bool) {
 		return
 	}
 	// Keep the mock scoped to this test so live upstream checks still use their real configuration.
+	t.Run("GeminiCapabilities", func(t *testing.T) {
+		t.Setenv("TS_AUTO_PROVISION", "false")
+		t.Setenv("SUB2API_ADMIN_API_KEY", "test-key")
+		for _, enabled := range []bool{false, true} {
+			mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/api/v1/admin/gemini/oauth/capabilities" || r.Method != "GET" || r.Header.Get("x-api-key") != "test-key" {
+					t.Error("invalid capabilities request")
+				}
+				fmt.Fprintf(w, `{"code":0,"data":{"ai_studio_oauth_enabled":%t,"private":"hidden"}}`, enabled)
+			}))
+			t.Setenv("SUB2API_URL", mock.URL)
+			body := call(memberCookie, "center/gemini-capabilities", "{}", 200).Body.String()
+			mock.Close()
+			if !strings.Contains(body, fmt.Sprintf(`"aiStudio":%t`, enabled)) || strings.Contains(body, "hidden") {
+				t.Fatal("unexpected capabilities")
+			}
+		}
+	})
 	t.Run("ResourceOAuth", func(t *testing.T) {
 		t.Setenv("TS_AUTO_PROVISION", "false")
 		mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

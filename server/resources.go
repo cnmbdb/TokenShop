@@ -170,7 +170,10 @@ func adminPost(ctx context.Context, path string, data, out any, code **int) erro
 	if e != nil {
 		return e
 	}
-	req, e := http.NewRequestWithContext(ctx, "POST", strings.TrimRight(os.Getenv("SUB2API_URL"), "/")+"/api/v1/admin/"+path, bytes.NewReader(b))
+	return adminJSON(ctx, http.MethodPost, path, bytes.NewReader(b), out, code)
+}
+func adminJSON(ctx context.Context, method, path string, body io.Reader, out any, code **int) error {
+	req, e := http.NewRequestWithContext(ctx, method, strings.TrimRight(os.Getenv("SUB2API_URL"), "/")+"/api/v1/admin/"+path, body)
 	if e != nil {
 		return e
 	}
@@ -247,6 +250,31 @@ func (a *app) resources(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u Us
 		}
 	}
 	switch action {
+	case "gemini-capabilities":
+		if !a.enabled() {
+			fail(w, 409, "尚未配置 Sub2API 授权")
+			return
+		}
+		if err := tx.Commit(); err != nil {
+			internal(w, err)
+			return
+		}
+		if automatic() {
+			respond(w, map[string]bool{"automatic": true, "aiStudio": ready("gemini")})
+			return
+		}
+		var caps struct {
+			Code *int
+			Data struct {
+				Enabled *bool `json:"ai_studio_oauth_enabled"`
+			}
+		}
+		err := adminJSON(r.Context(), http.MethodGet, "gemini/oauth/capabilities", nil, &caps, &caps.Code)
+		if err != nil || caps.Data.Enabled == nil {
+			fail(w, 502, upstreamHint(err, "无法读取 Gemini 授权配置"))
+			return
+		}
+		respond(w, map[string]bool{"automatic": false, "aiStudio": *caps.Data.Enabled})
 	case "start":
 		name := strings.TrimSpace(in.Name)
 		if name == "" || len([]rune(name)) > 48 {

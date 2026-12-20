@@ -28,6 +28,12 @@ func checkSub2API(t *testing.T, db *sql.DB, call func(string, string) (int, stri
 	t.Setenv("SUB2API_ADMIN_API_KEY", "")
 	t.Setenv("TS_AUTO_PROVISION", "false")
 	t.Setenv("SUB2API_OAUTH_GROUP_ID", "2")
+	status, body := call("gemini-capabilities", "{}")
+	var caps struct{ AIStudio *bool }
+	if status != 200 || json.Unmarshal([]byte(body), &caps) != nil || caps.AIStudio == nil {
+		t.Fatal("Gemini capabilities unavailable", status)
+	}
+	t.Log("Gemini AI Studio OAuth enabled:", *caps.AIStudio)
 	// Keep authorization URL generation, creation, readback and deletion real.
 	// Replace only the provider code exchange; this suite never signs in.
 	upstream, _ := url.Parse("http://sub2api:8080")
