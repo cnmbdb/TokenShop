@@ -123,8 +123,13 @@ func TestIdentity(t *testing.T) {
 				t.Error("missing key")
 			}
 			switch r.URL.Path {
+			case "/api/v1/admin/accounts/51":
+				if r.Method != "PUT" {
+					t.Error("expected PUT")
+				}
+				fmt.Fprint(w, `{"code":0}`)
 			case "/api/v1/admin/openai/generate-auth-url":
-				fmt.Fprint(w, `{"code":0,"data":{"auth_url":"https://auth.openai.com/oauth/authorize?state=nonce&redirect_uri=https%3A%2F%2Ftest.example%2F","session_id":"private"}}`)
+				fmt.Fprint(w, `{"code":0,"data":{"auth_url":"https://auth.openai.com/oauth/authorize?state=nonce&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback","session_id":"private"}}`)
 			case "/api/v1/admin/openai/create-from-oauth":
 				var input struct {
 					Session string  `json:"session_id"`
@@ -338,6 +343,116 @@ func TestIdentity(t *testing.T) {
 		call(memberCookie, "center/pause", fmt.Sprintf(`{"ID":%d}`, v.ID), 204)
 		if statuses[0].Load() != 2 {
 			t.Fatal("supplier pause")
+		}
+	})
+	t.Run("APIKeyChannels", func(t *testing.T) {
+		t.Setenv("TS_AUTO_PROVISION", "false")
+		t.Setenv("SUB2API_ADMIN_API_KEY", "test-key")
+		var catalog summary
+		if err := json.Unmarshal(call(memberCookie, "center", "", 200).Body.Bytes(), &catalog); err != nil || len(catalog.Routes) != 8 {
+			t.Fatal("channel catalog missing")
+		}
+		for i, c := range []struct{ platform, mode, protocol, url string }{
+			{"kimi", "coding", "anthropic", "https://api.kimi.com/coding"},
+			{"zhipu", "coding", "chat_completions", "https://open.bigmodel.cn/api/coding/paas/v4"},
+			{"deepseek", "payg", "adaptive", "https://api.deepseek.com"},
+			{"minimax", "payg", "responses", "https://api.minimaxi.com/v1"},
+			{"command_code", "api_key", "adaptive", "https://api.commandcode.ai/provider/v1"},
+			{"cline", "api_key", "adaptive", "https://api.cline.bot/api/v1"},
+			{"opencode_go", "zen", "adaptive", "https://opencode.ai/zen/v1"},
+			{"ollama_cloud", "ollama_credits", "responses", "https://ollama.com/v1"},
+			{"typesafe", "api_key", "adaptive", "https://api.typesafe.ai"},
+		} {
+			id := 700 + i
+			remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]any
+				json.NewDecoder(r.Body).Decode(&body)
+				switch strings.TrimPrefix(r.URL.Path, "/api/v1/admin/") {
+				case "accounts/models/sync-upstream-preview":
+					if body["base_url"] != c.url || body["platform"] != c.platform {
+						t.Error("preview routing", c.platform)
+					}
+					fmt.Fprint(w, `{"code":0,"data":{"models":["sample"]}}`)
+				case "accounts":
+					creds, _ := body["credentials"].(map[string]any)
+					if body["platform"] != c.platform || body["type"] != "apikey" || creds["base_url"] != c.url || creds["api_key"] != "demo-secret" {
+						t.Error("key routing", c.platform)
+					}
+					fmt.Fprintf(w, `{"code":0,"data":{"id":%d,"platform":"%s"}}`, id, c.platform)
+				case fmt.Sprintf("accounts/%d", id):
+					if r.Method != "PUT" || body["status"] != "inactive" {
+						t.Error("pause")
+					}
+				default:
+					t.Error("unexpected path")
+				}
+			}))
+			defer remote.Close()
+			t.Setenv("SUB2API_URL", remote.URL)
+			req := fmt.Sprintf(`{"Name":"demo","Provider":"%s","Credentials":{"api_key":"demo-secret","account_mode":"%s","api_protocol":"%s","base_url":"https://invalid.example"}}`, c.platform, c.mode, c.protocol)
+			if !strings.Contains(call(memberCookie, "center/models", req, 200).Body.String(), "sample") {
+				t.Fatal("preview missing")
+			}
+			if strings.Contains(call(memberCookie, "center/manual", req, 200).Body.String(), "demo-secret") {
+				t.Fatal("secret in response")
+			}
+		}
+	})
+	t.Run("NativeAccountFlows", func(t *testing.T) {
+		// Earlier subtests use the same supplier. Start this batch with a fresh test window.
+		if _, err := scoped.Exec("DELETE FROM attempts WHERE subject LIKE 'oauth:%'"); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("SUB2API_OAUTH_GROUP_ID", "77")
+		t.Setenv("TS_AUTO_PROVISION", "false")
+		t.Setenv("SUB2API_ADMIN_API_KEY", "test-key")
+		for i, c := range []struct{ provider, method, host string }{
+			{"openai", "oauth", "auth.openai.com"}, {"anthropic", "setup-token", "claude.com"}, {"anthropic", "oauth", "claude.com"},
+			{"gemini", "google_one", "accounts.google.com"}, {"gemini", "code_assist", "accounts.google.com"},
+			{"gemini", "ai_studio", "accounts.google.com"}, {"antigravity", "oauth", "accounts.google.com"}, {"grok", "oauth", "auth.x.ai"},
+		} {
+			id := 500 + i
+			nonce := fmt.Sprintf("test-%d", id)
+			remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]any
+				json.NewDecoder(r.Body).Decode(&body)
+				switch strings.TrimPrefix(r.URL.Path, "/api/v1/admin/") {
+				case "openai/generate-auth-url":
+					fmt.Fprintf(w, `{"code":0,"data":{"auth_url":"https://auth.openai.com/auth?state=%s&redirect_uri=http%%3A%%2F%%2Flocalhost%%3A1455%%2Fauth%%2Fcallback","session_id":"sid"}}`, nonce)
+				case nativePath(c.provider, c.method, false):
+					fmt.Fprintf(w, `{"code":0,"data":{"auth_url":"https://%s/auth?state=%s","session_id":"sid"}}`, c.host, nonce)
+				case "openai/exchange-code", nativePath(c.provider, c.method, true):
+					if body["session_id"] != "sid" || body["code"] != "test-code" || c.provider != "anthropic" && body["state"] != nonce || c.provider == "gemini" && body["oauth_type"] != c.method {
+						t.Error("exchange binding")
+					}
+					fmt.Fprint(w, `{"code":0,"data":{"access_token":"fake","expires_at":12345}}`)
+				case "accounts":
+					creds, _ := body["credentials"].(map[string]any)
+					if body["concurrency"] != float64(7) || body["priority"] != float64(3) || body["notes"] != "demo" || body["auto_pause_on_expired"] != true {
+						t.Error("scheduling options lost")
+					}
+					if body["platform"] != c.provider || creds["access_token"] != "fake" || fmt.Sprint(creds["model_mapping"]) != "map[demo:target]" || (body["type"] == "setup-token") != (c.method == "setup-token") {
+						t.Error("create payload")
+					}
+					fmt.Fprintf(w, `{"code":0,"data":{"id":%d,"platform":"%s"}}`, id, c.provider)
+				case fmt.Sprintf("accounts/%d", id):
+					if r.Method != "PUT" || body["status"] != "inactive" {
+						t.Error("pause")
+					}
+				default:
+					t.Error("unexpected route")
+				}
+			}))
+			defer remote.Close()
+			t.Setenv("SUB2API_URL", remote.URL)
+			call(memberCookie, "center/start", fmt.Sprintf(`{"Name":"sample","Provider":"%s","AuthMethod":"%s"}`, c.provider, c.method), 200)
+			finish := fmt.Sprintf(`{"Code":"test-code","State":"%s","Settings":{"Concurrency":7,"Priority":3,"Remark":"demo","AutoPauseOnExpiry":true},"ModelMapping":{"demo":"target"}}`, nonce)
+			call(memberCookie, "center/finish", finish, 204)
+			call(memberCookie, "center/finish", finish, 409)
+			var ok bool
+			if err := scoped.QueryRow("SELECT EXISTS(SELECT FROM supplier_resources WHERE upstream_id=$1 AND status='paused' AND upstream_session IS NULL)", id).Scan(&ok); err != nil || !ok {
+				t.Fatal("missing completed account")
+			}
 		}
 	})
 	review(4, "suspended", "check", 204)

@@ -23,6 +23,7 @@ type resource struct {
 	Created                       time.Time
 }
 type summary struct {
+	Routes                                    channelRoutes
 	Providers                                 map[string]bool
 	Today, Yesterday, Pending, Settled, Total string
 	Enabled                                   bool
@@ -63,9 +64,12 @@ func (a *app) center(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u User)
 	if !approved(w, tx, u) {
 		return
 	}
-	v := summary{Providers: map[string]bool{}, Enabled: a.enabled(), Accounts: []resource{}}
+	v := summary{Routes: routesByChannel, Providers: map[string]bool{}, Enabled: a.enabled(), Accounts: []resource{}}
 	for p := range providers {
-		v.Providers[p] = a.enabled()
+		v.Providers[p] = a.enabled() && ready(p)
+	}
+	for p := range nativeHosts {
+		v.Providers[p] = a.enabled() && ready(p)
 	}
 	e := tx.QueryRow(`WITH entries AS (SELECT amount,status,(now() AT TIME ZONE 'Asia/Shanghai')::date-(earned_at AT TIME ZONE 'Asia/Shanghai')::date AS days FROM supplier_earnings WHERE owner_id=$1 AND earned_at<=now())
  SELECT coalesce(sum(amount) FILTER(WHERE days=0),0),coalesce(sum(amount) FILTER(WHERE days=1),0),
@@ -110,29 +114,47 @@ func sub2apiRequest(ctx context.Context, method, path string, data any) error {
 	var body io.Reader
 	if data != nil {
 		b, err := json.Marshal(data)
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 		body = bytes.NewReader(b)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(os.Getenv("SUB2API_URL"), "/")+"/api/v1/admin/"+strings.TrimLeft(path, "/"), body)
-	if err != nil { return err }
-	if data != nil { req.Header.Set("Content-Type", "application/json") }
-	if k := os.Getenv("SUB2API_ADMIN_API_KEY"); k != "" { req.Header.Set("x-api-key", k) } else { req.Header.Set("Authorization", "Bearer "+os.Getenv("SUB2API_ADMIN_JWT")) }
+	if err != nil {
+		return err
+	}
+	if data != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if k := os.Getenv("SUB2API_ADMIN_API_KEY"); k != "" {
+		req.Header.Set("x-api-key", k)
+	} else {
+		req.Header.Set("Authorization", "Bearer "+os.Getenv("SUB2API_ADMIN_JWT"))
+	}
 	res, err := (&http.Client{Timeout: 12 * time.Second}).Do(req)
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	defer res.Body.Close()
-	if res.StatusCode < 200 || res.StatusCode >= 300 { return errors.New("sub2api account operation failed") }
+	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		return errors.New("sub2api account operation failed")
+	}
 	return nil
 }
 
 func oauthCall(ctx context.Context, path string, data any) (oauthReply, error) {
 	var out oauthReply
+	err := adminPost(ctx, path, data, &out, &out.Code)
+	return out, err
+}
+func adminPost(ctx context.Context, path string, data, out any, code **int) error {
 	b, e := json.Marshal(data)
 	if e != nil {
-		return out, e
+		return e
 	}
 	req, e := http.NewRequestWithContext(ctx, "POST", strings.TrimRight(os.Getenv("SUB2API_URL"), "/")+"/api/v1/admin/"+path, bytes.NewReader(b))
 	if e != nil {
-		return out, e
+		return e
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if k := os.Getenv("SUB2API_ADMIN_API_KEY"); k != "" {
@@ -143,32 +165,59 @@ func oauthCall(ctx context.Context, path string, data any) (oauthReply, error) {
 	client := http.Client{Timeout: 12 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	res, e := client.Do(req)
 	if e != nil {
-		return out, e
+		return e
 	}
 	defer res.Body.Close()
-	if (res.StatusCode != 200 && res.StatusCode != 201) || json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&out) != nil || out.Code == nil || *out.Code != 0 {
-		return out, errors.New("sub2api oauth failed")
+	if (res.StatusCode != 200 && res.StatusCode != 201) || json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(out) != nil || (*code) == nil || *(*code) != 0 {
+		return errors.New("sub2api oauth failed")
 	}
-	return out, nil
+	return nil
 }
 func (a *app) resources(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u User) {
 	if !approved(w, tx, u) {
 		return
 	}
 	var in struct {
-		ID                          int64
-		Name, Remark, Code, State, Provider string
-		AccountType, AuthMethod, ProxyURL, UpstreamID, ExpiresAt, CustomRelayURL, Groups string
-		Concurrency, LoadFactor, Priority, BillingMultiplier float64
+		Settings                                                                                                   *accountSettings
+		OpenAI                                                                                                     *openAISettings
+		ModelMapping                                                                                               map[string]string
+		ID                                                                                                         int64
+		Name, Remark, Code, State, Provider, ProjectID                                                             string
+		AccountType, AuthMethod, ProxyURL, UpstreamID, ExpiresAt, CustomRelayURL, Groups                           string
+		Concurrency, LoadFactor, Priority, BillingMultiplier                                                       float64
 		AutoPauseOnExpiry, TemporaryUnavailable, InterceptWarmup, TLSFingerprint, SessionMasking, CacheTTLOverride bool
-		Quota5h, QuotaSession, QuotaRPM, QuotaUserRate bool
-		UserRateMode string
-		Credentials                 json.RawMessage
+		Quota5h, QuotaSession, QuotaRPM, QuotaUserRate                                                             bool
+		UserRateMode                                                                                               string
+		Credentials                                                                                                json.RawMessage
 	}
 	if !decode(w, r, &in) {
 		return
 	}
 	action := r.PathValue("action")
+	for from, to := range in.ModelMapping {
+		if strings.TrimSpace(from) == "" || strings.TrimSpace(to) == "" || len(from) > 200 || len(to) > 200 || len(in.ModelMapping) > 150 {
+			fail(w, 400, "请检查模型映射，最多支持 150 项")
+			return
+		}
+	}
+	var fields map[string]any
+	if in.Settings != nil {
+		var valid bool
+		fields, valid = in.Settings.fields()
+		if !valid {
+			fail(w, 400, "请检查并发数、优先级、负载因子和过期时间")
+			return
+		}
+	}
+	var extra map[string]any
+	if in.OpenAI != nil {
+		var valid bool
+		extra, valid = in.OpenAI.extra(action == "finish")
+		if !valid || in.Provider != "openai" || (action != "finish" && action != "manual") {
+			fail(w, 400, "OpenAI 配置与所选渠道不匹配")
+			return
+		}
+	}
 	redirect := oauthRedirectURI()
 	if action == "start" || action == "finish" {
 		if !a.enabled() {
@@ -198,13 +247,24 @@ func (a *app) resources(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u Us
 			fail(w, 409, "该服务商尚未配置")
 			return
 		}
-		link, state, session, e := authorize(r.Context(), p, redirect)
+		method := in.AuthMethod
+		if method == "" {
+			method = "oauth"
+		}
+		if p == "gemini" && !automatic() && method == "oauth" {
+			method = "code_assist"
+		}
+		if method != "oauth" && (automatic() || !(p == "anthropic" && method == "setup-token" || p == "gemini" && (method == "code_assist" || method == "google_one" || method == "ai_studio"))) {
+			fail(w, 400, "该平台不支持此授权方式")
+			return
+		}
+		link, state, session, e := authorize(r.Context(), p, redirect, method, strings.TrimSpace(in.ProjectID))
 		if e != nil {
 			fail(w, 502, "未获得有效授权链接")
 			return
 		}
 		group := groupID()
-		if automatic() {
+		if automatic() || p != "openai" {
 			group = 0
 		}
 		_, e = a.db.Exec(`INSERT INTO supplier_resources(owner_id,name,group_id,status,state_digest,session_digest,upstream_session,provider,automatic,stage) VALUES($1,$2,$3,'pending',$4,$5,$6,$7,$8,'authorization')`, u.ID, name, group, digest(state), token(r), session, p, automatic())
@@ -213,14 +273,17 @@ func (a *app) resources(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u Us
 			return
 		}
 		respond(w, map[string]string{"url": link})
-	case "manual":
+	case "manual", "models":
 		name := strings.TrimSpace(in.Name)
 		p := strings.ToLower(strings.TrimSpace(in.Provider))
-		if name == "" || len([]rune(name)) > 48 {
+		if action == "manual" && (name == "" || len([]rune(name)) > 48) {
 			fail(w, 400, "请填写 48 字以内的账号名称")
 			return
 		}
-		if _, ok := providers[p]; !ok {
+		if p == "ollama" {
+			p = "ollama_cloud"
+		}
+		if routesByChannel[p] == nil && singleEndpoints[p] == "" {
 			fail(w, 400, "不支持的服务商")
 			return
 		}
@@ -233,14 +296,14 @@ func (a *app) resources(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u Us
 		// they are never written to TokenShop's database.
 		upstreamName := fmt.Sprintf("ts-%d-%s", u.ID, name)
 		group := groupID()
-		if automatic() {
+		if automatic() || p != "openai" {
 			group = 0
 		}
 		if !a.enabled() {
 			fail(w, 409, "Sub2API 尚未配置")
 			return
 		}
-		if !a.allow(w, "manual-account:"+u.Email, 10) {
+		if !a.allow(w, action+"-account:"+u.Email, 10) {
 			return
 		}
 		if e := tx.Commit(); e != nil {
@@ -249,22 +312,51 @@ func (a *app) resources(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u Us
 		}
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 20*time.Second)
 		defer cancel()
-		payload := map[string]any{
-			"name": upstreamName, "remark": strings.TrimSpace(in.Remark), "platform": p, "credentials": credentials,
-			"type": "manual", "group_ids": []int64{group}, "account_type": in.AccountType, "auth_method": in.AuthMethod,
-			"proxy_url": strings.TrimSpace(in.ProxyURL), "upstream_id": strings.TrimSpace(in.UpstreamID),
-			"concurrency": in.Concurrency, "load_factor": in.LoadFactor, "priority": in.Priority,
-			"billing_multiplier": in.BillingMultiplier, "expires_at": strings.TrimSpace(in.ExpiresAt),
-			"auto_pause_on_expiry": in.AutoPauseOnExpiry, "temporary_unavailable": in.TemporaryUnavailable,
-			"intercept_warmup": in.InterceptWarmup, "tls_fingerprint": in.TLSFingerprint,
-			"session_masking": in.SessionMasking, "cache_ttl_override": in.CacheTTLOverride,
-			"quota_5h": in.Quota5h, "quota_session": in.QuotaSession, "quota_rpm": in.QuotaRPM,
-			"quota_user_rate": in.QuotaUserRate, "user_rate_mode": in.UserRateMode,
-			"custom_relay_url": strings.TrimSpace(in.CustomRelayURL), "groups": strings.TrimSpace(in.Groups),
+		key, _ := credentials["api_key"].(string)
+		if strings.TrimSpace(key) == "" || automatic() {
+			fail(w, 400, "需要 API Key 和非自动开通模式")
+			return
+		}
+		mode, _ := credentials["account_mode"].(string)
+		protocol, _ := credentials["api_protocol"].(string)
+		safe, valid := keyCredentials(p, mode, protocol, key)
+		if !valid {
+			fail(w, 400, "账号模式或协议与所选平台不匹配")
+			return
+		}
+		if action == "models" {
+			var result struct {
+				Code *int
+				Data struct{ Models []string }
+			}
+			if err := adminPost(ctx, "accounts/models/sync-upstream-preview", map[string]any{"platform": p, "type": "apikey", "api_key": key, "base_url": safe["base_url"]}, &result, &result.Code); err != nil || len(result.Data.Models) == 0 {
+				fail(w, 502, "未获取到模型，请检查 API Key 或手动添加模型")
+				return
+			}
+			respond(w, result.Data.Models)
+			return
+		}
+
+		if len(in.ModelMapping) > 0 {
+			safe["model_mapping"] = in.ModelMapping
+		}
+		payload := map[string]any{"name": upstreamName, "notes": in.Remark, "platform": p, "type": "apikey", "credentials": safe, "concurrency": 1, "priority": 1}
+		for k, v := range fields {
+			payload[k] = v
+		}
+		if len(extra) > 0 {
+			payload["extra"] = extra
+		}
+		if group > 0 {
+			payload["group_ids"] = []int64{group}
 		}
 		account, e := oauthCall(ctx, "accounts", payload)
 		if e != nil || account.Data.ID <= 0 || account.Data.Platform != p {
 			fail(w, 502, "Sub2API 未接受该账号数据，请检查凭证格式")
+			return
+		}
+		if e = sub2apiRequest(ctx, "PUT", fmt.Sprintf("accounts/%d", account.Data.ID), map[string]string{"status": "inactive"}); e != nil {
+			fail(w, 502, "上游已创建但暂停失败，请联系管理员核对")
 			return
 		}
 		_, e = a.db.Exec(`INSERT INTO supplier_resources(owner_id,name,group_id,upstream_id,status,provider,automatic,stage) VALUES($1,$2,$3,$4,'paused',$5,false,'ready')`, u.ID, name, group, account.Data.ID, p)
@@ -283,7 +375,7 @@ func (a *app) resources(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u Us
 		var auto bool
 		var group int64
 		e := tx.QueryRow(`SELECT id,upstream_session,provider,automatic,group_id FROM supplier_resources WHERE owner_id=$1 AND state_digest=$2 AND expires>now() AND status='pending' FOR UPDATE`, u.ID, digest(in.State)).Scan(&id, &session, &p, &auto, &group)
-		if e == nil && (auto != automatic() || !ready(p) || (!auto && group != groupID())) {
+		if e == nil && ((in.Provider != "" && in.Provider != p) || auto != automatic() || !ready(p) || (!auto && p == "openai" && group != groupID())) {
 			fail(w, 409, "配置已更新，请重新授权")
 			return
 		}
@@ -306,7 +398,7 @@ func (a *app) resources(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u Us
 		}
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 80*time.Second)
 		defer cancel()
-		if e = a.provision(ctx, id, u.ID, group, p, session, in.Code, in.State, redirect, auto); e != nil {
+		if e = a.provision(ctx, id, u.ID, group, p, session, in.Code, in.State, redirect, auto, in.ModelMapping, extra, fields); e != nil {
 			fail(w, 502, "授权或配置待核对，请联系管理员，勿重复添加")
 			return
 		}
@@ -314,7 +406,9 @@ func (a *app) resources(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u Us
 	default:
 		transitions := map[string][2]string{"pause": {"active", "paused"}, "enable": {"paused", "active"}, "delete": {"paused", "cancelled"}, "cancel": {"pending", "cancelled"}}
 		pair, ok := transitions[action]
-		if action == "delete" { pair, ok = [2]string{"active", "cancelled"}, true }
+		if action == "delete" {
+			pair, ok = [2]string{"active", "cancelled"}, true
+		}
 		if !ok {
 			fail(w, 404, "未知操作")
 			return
@@ -323,10 +417,16 @@ func (a *app) resources(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u Us
 		var e error
 		query := "SELECT coalesce(upstream_id,0) FROM supplier_resources WHERE owner_id=$1 AND id=$2 AND status=$3"
 		args := []any{u.ID, in.ID, pair[0]}
-		if action == "delete" { query, args = "SELECT coalesce(upstream_id,0) FROM supplier_resources WHERE owner_id=$1 AND id=$2 AND status IN ('active','paused')", []any{u.ID, in.ID} }
+		if action == "delete" {
+			query, args = "SELECT coalesce(upstream_id,0) FROM supplier_resources WHERE owner_id=$1 AND id=$2 AND status IN ('active','paused')", []any{u.ID, in.ID}
+		}
 		if e = tx.QueryRow(query, args...).Scan(&upstreamID); e != nil {
-			if e == sql.ErrNoRows { fail(w, 409, "账号状态已变化"); return }
-			internal(w, e); return
+			if e == sql.ErrNoRows {
+				fail(w, 409, "账号状态已变化")
+				return
+			}
+			internal(w, e)
+			return
 		}
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 15*time.Second)
 		defer cancel()
@@ -335,14 +435,22 @@ func (a *app) resources(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u Us
 				e = sub2apiRequest(ctx, http.MethodDelete, fmt.Sprintf("accounts/%d", upstreamID), nil)
 			} else {
 				status := "inactive"
-				if action == "enable" { status = "active" }
+				if action == "enable" {
+					status = "active"
+				}
 				e = sub2apiRequest(ctx, http.MethodPut, fmt.Sprintf("accounts/%d", upstreamID), map[string]any{"status": status})
 			}
-			if e != nil { fail(w, 502, "Sub2API 同步失败，TokenShop 未修改"); return }
+			if e != nil {
+				fail(w, 502, "Sub2API 同步失败，TokenShop 未修改")
+				return
+			}
 		}
 		update := "UPDATE supplier_resources SET status=$1,health='待检查',checked_at=NULL,state_digest=NULL,session_digest=NULL,upstream_session=NULL WHERE owner_id=$2 AND id=$3 AND status=$4"
 		updateArgs := []any{pair[1], u.ID, in.ID, pair[0]}
-		if action == "delete" { update = "UPDATE supplier_resources SET status=$1,health='待检查',checked_at=NULL,state_digest=NULL,session_digest=NULL,upstream_session=NULL WHERE owner_id=$2 AND id=$3 AND status IN ('active','paused')"; updateArgs = []any{pair[1], u.ID, in.ID} }
+		if action == "delete" {
+			update = "UPDATE supplier_resources SET status=$1,health='待检查',checked_at=NULL,state_digest=NULL,session_digest=NULL,upstream_session=NULL WHERE owner_id=$2 AND id=$3 AND status IN ('active','paused')"
+			updateArgs = []any{pair[1], u.ID, in.ID}
+		}
 		res, e := tx.Exec(update, updateArgs...)
 		if e != nil {
 			internal(w, e)
