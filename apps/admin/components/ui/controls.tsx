@@ -96,7 +96,7 @@ export function Panel({
               </Button>
             </Dialog.Close>
           </div>
-          <div className={cn("p-5", scrollContent && "flex min-h-0 flex-1 flex-col overflow-y-auto pb-24")}>{children}</div>
+          <div className={cn("p-5", scrollContent && "flex min-h-0 flex-col overflow-hidden p-0")}>{children}</div>
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

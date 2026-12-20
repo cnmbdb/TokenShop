@@ -29,7 +29,31 @@ var providers = map[string]providerSpec{
 
 func config(p, k string) string { return os.Getenv("TS_" + strings.ToUpper(p) + "_" + k) }
 func automatic() bool           { return os.Getenv("TS_AUTO_PROVISION") == "true" }
+
+var nativeHosts = map[string]string{"anthropic": "claude.com", "gemini": "accounts.google.com", "antigravity": "accounts.google.com", "grok": "auth.x.ai"}
+
+func nativePath(p, method string, finish bool) string {
+	if p == "anthropic" && method == "setup-token" {
+		if finish {
+			return "accounts/exchange-setup-token-code"
+		}
+		return "accounts/generate-setup-token-url"
+	}
+	if p == "anthropic" {
+		if finish {
+			return "accounts/exchange-code"
+		}
+		return "accounts/generate-auth-url"
+	}
+	if finish {
+		return p + "/oauth/exchange-code"
+	}
+	return p + "/oauth/auth-url"
+}
 func ready(p string) bool {
+	if !automatic() && nativeHosts[p] != "" {
+		return true
+	}
 	if _, ok := providers[p]; !ok {
 		return false
 	}
@@ -46,7 +70,22 @@ func ready(p string) bool {
 	return uid > 0 && config(p, "MODELS") != "" && os.Getenv("NEW_API_URL") != "" && os.Getenv("NEW_API_ACCESS_TOKEN") != ""
 }
 func nonce() string { return base64.RawURLEncoding.EncodeToString(random(32)) }
-func authorize(ctx context.Context, p, redirect string) (string, string, string, error) {
+func authorize(ctx context.Context, p, redirect, method, project string) (string, string, string, error) {
+	if !automatic() && nativeHosts[p] != "" {
+		body := map[string]string{}
+		if p == "gemini" {
+			body["oauth_type"] = method
+			if method == "code_assist" && project != "" {
+				body["project_id"] = project
+			}
+		}
+		out, e := oauthCall(ctx, nativePath(p, method, false), body)
+		u, err := url.Parse(out.Data.URL)
+		if e != nil || err != nil || u.Scheme != "https" || u.Host != nativeHosts[p] || u.User != nil || u.Query().Get("state") == "" || out.Data.Session == "" {
+			return "", "", "", unavailable
+		}
+		return u.String(), u.Query().Get("state"), "sub:" + method + ":" + out.Data.Session, nil
+	}
 	if p == "openai" {
 		out, e := oauthCall(ctx, "openai/generate-auth-url", map[string]string{"redirect_uri": redirect})
 		target, err := url.Parse(out.Data.URL)
@@ -115,7 +154,7 @@ func exchange(ctx context.Context, p, redirect, code, state, verifier string) (m
 	}
 	return creds, nil
 }
-func (a *app) provision(ctx context.Context, id, owner, group int64, p, session, code, state, redirect string, auto bool) error {
+func (a *app) provision(ctx context.Context, id, owner, group int64, p, session, code, state, redirect string, auto bool, mapping map[string]string, options, fields map[string]any) error {
 	name := fmt.Sprintf("tokenshop-%d-%d", owner, id)
 	stage := func(step string) error {
 		result, e := a.db.Exec("UPDATE supplier_resources SET stage=$1 WHERE id=$2 AND status='checking' AND EXISTS(SELECT FROM suppliers WHERE user_id=$3 AND status='approved')", step, id, owner)
@@ -129,7 +168,7 @@ func (a *app) provision(ctx context.Context, id, owner, group int64, p, session,
 	}
 	path := "openai/create-from-oauth"
 	input := map[string]any{"name": name, "concurrency": 1, "priority": 1}
-	if p == "openai" {
+	if p == "openai" && len(mapping) == 0 && len(options) == 0 && len(fields) == 0 {
 		input["code"] = code
 		input["state"] = state
 		input["session_id"] = session
@@ -138,14 +177,70 @@ func (a *app) provision(ctx context.Context, id, owner, group int64, p, session,
 		if e := stage("exchange"); e != nil {
 			return e
 		}
-		creds, e := exchange(ctx, p, redirect, code, state, session)
+		var creds map[string]any
+		var e error
+		method := "oauth"
+		if strings.HasPrefix(session, "sub:") || p == "openai" {
+			session = strings.TrimPrefix(session, "sub:")
+			if m, sid, found := strings.Cut(session, ":"); found && p != "openai" {
+				method, session = m, sid
+			} else if p == "gemini" {
+				method = "code_assist"
+			}
+			body := map[string]string{"session_id": session, "code": code}
+			if p != "anthropic" {
+				body["state"] = state
+			}
+			if p == "gemini" {
+				body["oauth_type"] = method
+			}
+			var result struct {
+				Code *int
+				Data map[string]any
+			}
+			endpoint := nativePath(p, method, true)
+			if p == "openai" {
+				endpoint = "openai/exchange-code"
+				body["redirect_uri"] = redirect
+			}
+			e = adminPost(ctx, endpoint, body, &result, &result.Code)
+			creds = result.Data
+			if token, _ := creds["access_token"].(string); token == "" {
+				return unavailable
+			}
+			if extra, ok := creds["extra"]; ok {
+				input["extra"] = extra
+				delete(creds, "extra")
+			}
+		} else {
+			creds, e = exchange(ctx, p, redirect, code, state, session)
+		}
 		if e != nil {
 			return e
 		}
 		path = "accounts"
 		input["platform"] = p
+		if len(mapping) > 0 {
+			creds["model_mapping"] = mapping
+		}
 		input["credentials"] = creds
 		input["type"] = "oauth"
+		if p == "anthropic" && method == "setup-token" {
+			input["type"] = "setup-token"
+		}
+	}
+	for k, v := range fields {
+		input[k] = v
+	}
+	if len(options) > 0 {
+		extra, _ := input["extra"].(map[string]any)
+		if extra == nil {
+			extra = map[string]any{}
+		}
+		for k, v := range options {
+			extra[k] = v
+		}
+		input["extra"] = extra
 	}
 	if auto {
 		if e := stage("group"); e != nil {
@@ -163,13 +258,20 @@ func (a *app) provision(ctx context.Context, id, owner, group int64, p, session,
 	if e := stage("account"); e != nil {
 		return e
 	}
-	input["group_ids"] = []int64{group}
+	if group > 0 {
+		input["group_ids"] = []int64{group}
+	}
 	account, e := oauthCall(ctx, path, input)
 	if e != nil || account.Data.ID <= 0 || account.Data.Platform != p {
 		return unavailable
 	}
 	if _, e = a.db.Exec("UPDATE supplier_resources SET upstream_id=$1 WHERE id=$2", account.Data.ID, id); e != nil {
 		return e
+	}
+	if !auto {
+		if err := sub2apiRequest(ctx, "PUT", fmt.Sprintf("accounts/%d", account.Data.ID), map[string]string{"status": "inactive"}); err != nil {
+			return err
+		}
 	}
 	var channel any
 	if auto {
