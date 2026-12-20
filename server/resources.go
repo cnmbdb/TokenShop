@@ -431,16 +431,35 @@ func (a *app) resources(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u Us
 			fail(w, 502, upstreamHint(e, "Sub2API 未接受该账号，请检查账号模式、模型限制及分组配置"))
 			return
 		}
-		if e = sub2apiRequest(ctx, "PUT", fmt.Sprintf("accounts/%d", account.Data.ID), map[string]string{"status": "inactive"}); e != nil {
-			fail(w, 502, "上游已创建但暂停失败，请联系管理员核对")
+		var resourceID int64
+		e = a.db.QueryRowContext(ctx, `INSERT INTO supplier_resources(owner_id,name,group_id,upstream_id,status,provider,automatic,stage) VALUES($1,$2,$3,$4,'checking',$5,false,'pause') RETURNING id`, u.ID, name, group, account.Data.ID, p).Scan(&resourceID)
+		if e != nil {
+			// Even if the local write failed, try to keep this account out of rotation.
+			rescue, stop := context.WithTimeout(context.Background(), 12*time.Second)
+			defer stop()
+			_ = sub2apiRequest(rescue, "PUT", fmt.Sprintf("accounts/%d", account.Data.ID), map[string]string{"status": "inactive"})
+			fail(w, 502, "上游已创建，本地记录失败，请联系管理员核对，勿重复添加")
 			return
 		}
-		_, e = a.db.Exec(`INSERT INTO supplier_resources(owner_id,name,group_id,upstream_id,status,provider,automatic,stage) VALUES($1,$2,$3,$4,'paused',$5,false,'ready')`, u.ID, name, group, account.Data.ID, p)
-		if e != nil {
-			internal(w, e)
+		if e = a.completePause(ctx, u.ID, resourceID); e != nil {
+			fail(w, 502, "账号已创建，请关闭弹窗并在账号列表重试暂停，勿重复添加")
 			return
 		}
 		respond(w, map[string]any{"id": account.Data.ID, "name": upstreamName, "status": "paused"})
+	case "retry-pause":
+		if err := tx.Commit(); err != nil {
+			internal(w, err)
+			return
+		}
+		if err := a.completePause(r.Context(), u.ID, in.ID); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				fail(w, 409, "该账号没有待重试的暂停操作")
+				return
+			}
+			fail(w, 502, "暂停失败，请稍后重试或联系管理员")
+			return
+		}
+		w.WriteHeader(204)
 	case "finish":
 		if in.Code == "" || in.State == "" {
 			fail(w, 400, "回调参数不完整")
@@ -538,4 +557,25 @@ func (a *app) resources(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u Us
 		}
 		a.afterChange(w, tx, in.ID, audit(tx, u.ID, "算力账号 "+action, fmt.Sprint(in.ID)))
 	}
+}
+
+// Retry only the idempotent status update. Never replay creation or code exchange.
+func (a *app) completePause(ctx context.Context, owner, id int64) error {
+	tx, err := a.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var upstream int64
+	err = tx.QueryRowContext(ctx, `SELECT upstream_id FROM supplier_resources WHERE id=$1 AND owner_id=$2 AND status='checking' AND stage='pause' AND NOT automatic AND upstream_id>0 FOR UPDATE`, id, owner).Scan(&upstream)
+	if err != nil {
+		return err
+	}
+	if err = sub2apiRequest(ctx, http.MethodPut, fmt.Sprintf("accounts/%d", upstream), map[string]string{"status": "inactive"}); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, "UPDATE supplier_resources SET status='paused',stage='ready' WHERE id=$1", id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }

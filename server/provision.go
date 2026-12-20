@@ -286,9 +286,10 @@ func (a *app) provision(ctx context.Context, id, owner, group int64, p, alias, s
 		return e
 	}
 	if !auto {
-		if err := sub2apiRequest(ctx, "PUT", fmt.Sprintf("accounts/%d", account.Data.ID), map[string]string{"status": "inactive"}); err != nil {
+		if err := stage("pause"); err != nil {
 			return err
 		}
+		return a.completePause(ctx, owner, id)
 	}
 	var channel any
 	if auto {

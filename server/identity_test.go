@@ -486,6 +486,44 @@ func testIdentity(t *testing.T, live bool) {
 			}
 		}
 	})
+	t.Run("RetryInitialPause", func(t *testing.T) {
+		t.Setenv("TS_AUTO_PROVISION", "false")
+		t.Setenv("SUB2API_ADMIN_API_KEY", "test-key")
+		var creates, pauses atomic.Int32
+		remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/v1/admin/accounts":
+				creates.Add(1)
+				fmt.Fprint(w, `{"code":0,"data":{"id":901,"platform":"kimi"}}`)
+			case "/api/v1/admin/accounts/901":
+				if r.Method != "PUT" {
+					t.Error("unexpected method")
+				}
+				if pauses.Add(1) == 1 {
+					http.Error(w, "timeout", 504)
+					return
+				}
+				fmt.Fprint(w, `{"code":0}`)
+			default:
+				t.Error("unexpected request")
+			}
+		}))
+		defer remote.Close()
+		t.Setenv("SUB2API_URL", remote.URL)
+		call(memberCookie, "center/manual", `{"Name":"retry","Provider":"kimi","Credentials":{"api_key":"demo"}}`, 502)
+		var id int64
+		if err := scoped.QueryRow("SELECT id FROM supplier_resources WHERE upstream_id=901 AND stage='pause' AND status='checking'").Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		body := fmt.Sprintf(`{"ID":%d}`, id)
+		call(memberCookie, "center/enable", body, 409)
+		call(memberCookie, "center/retry-pause", body, 204)
+		call(memberCookie, "center/retry-pause", body, 409)
+		var status string
+		if err := scoped.QueryRow("SELECT status FROM supplier_resources WHERE id=$1 AND stage='ready'", id).Scan(&status); err != nil || status != "paused" || creates.Load() != 1 || pauses.Load() != 2 {
+			t.Fatal("pause retry failed")
+		}
+	})
 	review(4, "suspended", "check", 204)
 	call(memberCookie, "center/enable", `{"ID":1}`, 403)
 	apply(5, 409)

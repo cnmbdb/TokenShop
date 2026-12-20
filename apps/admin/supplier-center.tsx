@@ -68,6 +68,7 @@ export const names: Record<string, string> = {
   gemini: "Gemini",
 };
 export const stages: Record<string, string> = {
+  pause:"等待暂停",
   legacy: "旧版绑定",
   authorization: "等待授权",
   exchange: "授权验证",
@@ -169,7 +170,7 @@ function localExpiry(months:number){
   return new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,16);
 }
 
-export function AddSource({ providers, routes={},ollamaModels=[] }: { ollamaModels?:string[];providers: Record<string, boolean>; routes?:ChannelRoutes }) {
+export function AddSource({ onChanged, providers, routes={},ollamaModels=[] }: { onChanged?:()=>void; ollamaModels?:string[];providers: Record<string, boolean>; routes?:ChannelRoutes }) {
   const [step, setStep] = useState(1);
   const scrollArea=useRef<HTMLDivElement>(null);
   useEffect(()=>{scrollArea.current?.scrollTo(0,0)},[step]);
@@ -202,10 +203,11 @@ export function AddSource({ providers, routes={},ollamaModels=[] }: { ollamaMode
   const [credentialError, setCredentialError] = useState("");
   const [mapping,setMapping]=useState<Record<string,string>>({});
   const start = useMutation({
+    onSettled:onChanged,
     mutationFn: (input: Record<string, unknown>) => api<{ id: number }>("center/manual", input),
   });
   const oauth = useMutation({ mutationFn: (input: Record<string, unknown>) => api<{ url?: string }>("center/start", input), onMutate:()=>{setOauthUrl("");setOauthCallback("");setCredentialError("")} });
-  const oauthFinish = useMutation({ mutationFn: (input: Record<string, unknown>) => api("center/finish", input), onMutate: () => { setCredentialError(""); setOauthDone(false); }, onSuccess: () => setOauthDone(true) });
+  const oauthFinish = useMutation({ onSettled:onChanged, mutationFn: (input: Record<string, unknown>) => api("center/finish", input), onMutate: () => { setCredentialError(""); setOauthDone(false); }, onSuccess: () => setOauthDone(true) });
   const types = providerTypes[provider] ?? [{ id: "manual", title: names[provider] ?? provider, subtitle: "凭证" }];
   function resetAuth(){
     setOauthUrl("");setOauthDone(false);setOauthCallback("");setCredentialError("");
@@ -381,7 +383,7 @@ export function SupplierCenter({ id, name }: { id: number; name: string }) {
       <Card className="min-w-0 gap-4">
         <CardHeader className="flex flex-wrap items-center justify-between gap-3">
           <CardTitle>算力账号 · {data.Accounts.length}</CardTitle>
-          <AddSource ollamaModels={data.OllamaModels} routes={data.Routes} providers={data.Providers ?? { openai: data.Enabled }} />
+          <AddSource onChanged={()=>void q.refetch()} ollamaModels={data.OllamaModels} routes={data.Routes} providers={data.Providers ?? { openai: data.Enabled }} />
         </CardHeader>
         <CardContent className="grid min-w-0 gap-3">
           <CardDescription>
@@ -440,7 +442,7 @@ export function SupplierCenter({ id, name }: { id: number; name: string }) {
                       ) : (
                         <span>
                           {v.Stage === "ready"
-                            ? "仅绑定分组"
+                            ? (v.GroupID ? "仅绑定分组" : "未分组")
                             : (stages[v.Stage] ?? "—")}
                         </span>
                       )}
@@ -463,6 +465,8 @@ export function SupplierCenter({ id, name }: { id: number; name: string }) {
                         >
                           取消申请
                         </Button>
+                      ) : v.Status==="checking"&&v.Stage==="pause" ? (
+                        <Button size="sm" variant="outline" disabled={change.isPending} onClick={()=>change.mutate({action:"retry-pause",body:{ID:v.ID}})}>重试暂停</Button>
                       ) : v.Status === "checking" ? (
                         "联系管理员"
                       ) : (
