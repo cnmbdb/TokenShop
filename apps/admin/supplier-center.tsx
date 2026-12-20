@@ -91,6 +91,7 @@ type Source = {
 type ChannelRoutes = Record<string,Record<string,Record<string,string>>>;
 type Center = {
   Routes?: ChannelRoutes;
+  OllamaModels?:string[];
   Today: string;
   Yesterday: string;
   Total: string;
@@ -168,7 +169,7 @@ function localExpiry(months:number){
   return new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,16);
 }
 
-export function AddSource({ providers, routes={} }: { providers: Record<string, boolean>; routes?:ChannelRoutes }) {
+export function AddSource({ providers, routes={},ollamaModels=[] }: { ollamaModels?:string[];providers: Record<string, boolean>; routes?:ChannelRoutes }) {
   const [step, setStep] = useState(1);
   const scrollArea=useRef<HTMLDivElement>(null);
   useEffect(()=>{scrollArea.current?.scrollTo(0,0)},[step]);
@@ -199,9 +200,12 @@ export function AddSource({ providers, routes={} }: { providers: Record<string, 
     setOauthUrl("");setOauthDone(false);setOauthCallback("");setCredentialError("");
     oauth.reset();oauthFinish.reset();start.reset();
   }
-  const pickProvider = (id: string) => { if(id===provider)return;setOptions(defaults);setMapping({});setProtocol("adaptive");select(id);setMethod(id==="gemini"?"google_one":"oauth");setProject(""); setAccountType(providerTypes[id]?.[0]?.id ?? "manual"); resetAuth(); start.reset(); };
+  function defaultMapping(id:string):Record<string,string>{
+    return id==="ollama_cloud"?Object.fromEntries(ollamaModels.map(m=>[m,m])):{};
+  }
+  const pickProvider = (id: string) => { if(id===provider)return;setOptions(defaults);setMapping(defaultMapping(id));setProtocol("adaptive");select(id);setMethod(id==="gemini"?"google_one":"oauth");setProject(""); setAccountType(providerTypes[id]?.[0]?.id ?? "manual"); resetAuth(); start.reset(); };
   return (
-    <Panel title="添加算力账号" className="flex flex-col overflow-hidden w-[min(95vw,896px)]" scrollContent onOpenChange={()=>{setAccountName("");setRemark("");setAdvanced(false);setProject("");setOptions(defaults);setMapping({});setStep(1);resetAuth()}} trigger={<Button size="sm"><Plus />添加账号</Button>}>
+    <Panel title="添加算力账号" className="flex flex-col overflow-hidden w-[min(95vw,896px)]" scrollContent onOpenChange={()=>{setAccountName("");setRemark("");setAdvanced(false);setProject("");setOptions(defaults);setMapping(defaultMapping(provider));setStep(1);resetAuth()}} trigger={<Button size="sm"><Plus />添加账号</Button>}>
       <form className="flex min-h-0 flex-col" onSubmit={(e) => {
         e.preventDefault(); const d = new FormData(e.currentTarget);
         setCredentialError("");
@@ -228,7 +232,8 @@ export function AddSource({ providers, routes={} }: { providers: Record<string, 
           if(!state||!code){setCredentialError("回调与当前授权不匹配，请检查链接。");return}
           oauthFinish.mutate({ Name: accountName, Provider: provider, Code: code, State: state, Settings,OpenAI:provider==="openai"?options:undefined,ModelMapping:mapping }); return;
         }
-        const credentials={api_key:String(d.get("api_key")||"").trim(),account_mode:accountType,api_protocol:protocol};
+        if(provider==="ollama_cloud"&&!Object.keys(mapping).length){setAdvanced(true);setCredentialError("Ollama Cloud 至少需要一个可计费模型");return}
+        const credentials={monthly_credit_usd:accountType==="ollama_credits"?Number(d.get("monthly_credit_usd")):undefined,api_key:String(d.get("api_key")||"").trim(),account_mode:accountType,api_protocol:protocol};
         if(!credentials.api_key){setCredentialError("请输入 API Key");return}
         start.mutate({ Name: accountName, Remark: remark, Provider: provider, AccountType: accountType, AuthMethod: authMethod, Credentials: credentials, Settings,OpenAI:provider==="openai"?options:undefined,ModelMapping:mapping,
           ProxyURL: String(d.get("proxy_url") === "custom" ? d.get("proxy_custom_url") || "" : d.get("proxy_url") || ""), UpstreamID: String(d.get("upstream_id") || ""), Concurrency: Number(d.get("concurrency") || 10), LoadFactor: Number(d.get("load_factor") || 10), Priority: Number(d.get("priority") || 1), BillingMultiplier: Number(d.get("billing_multiplier") || 1), ExpiresAt: String(d.get("expires_at") || ""), AutoPauseOnExpiry: d.get("auto_pause") === "on", TemporaryUnavailable: d.get("temporary_unavailable") === "on", InterceptWarmup: d.get("intercept_warmup") === "on", TLSFingerprint: d.get("tls_fingerprint") === "on", SessionMasking: d.get("session_masking") === "on", CacheTTLOverride: d.get("cache_ttl") === "on", Quota5h: d.get("quota_5h") === "on", QuotaSession: d.get("quota_session") === "on", QuotaRPM: d.get("quota_rpm") === "on", QuotaUserRate: d.get("quota_user_rate") === "on", UserRateMode: String(d.get("user_rate_mode") || "off"), CustomRelayURL: String(d.get("relay_url") || ""), Groups: String(d.get("groups") || "") });
@@ -258,7 +263,7 @@ export function AddSource({ providers, routes={} }: { providers: Record<string, 
               ))}
             </div>
           </fieldset>
-          <div className="grid gap-2"><Label>账号类型</Label><div className="grid gap-2 sm:grid-cols-4">{types.map((t) => <button type="button" key={t.id} aria-pressed={accountType===t.id} onClick={() => {if(t.id===accountType)return;resetAuth();setOptions(defaults);setMapping({});setProtocol("adaptive");setAccountType(t.id)}} className={`group min-h-20 rounded-xl border p-3 text-left transition ${accountType === t.id ? "border-primary bg-primary/10 shadow-sm ring-1 ring-primary" : "hover:border-primary/50 hover:bg-muted/60"}`}><span className={`mb-2 grid size-7 place-items-center rounded-lg ${accountType === t.id ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground"}`}><Sparkles size={14} /></span><strong className="block text-sm">{t.title}</strong><span className="text-xs text-muted-foreground">{t.subtitle}</span></button>)}</div></div>
+          <div className="grid gap-2"><Label>账号类型</Label><div className="grid gap-2 sm:grid-cols-4">{types.map((t) => <button type="button" key={t.id} aria-pressed={accountType===t.id} onClick={() => {if(t.id===accountType)return;resetAuth();setOptions(defaults);setMapping(defaultMapping(provider));setProtocol("adaptive");setAccountType(t.id)}} className={`group min-h-20 rounded-xl border p-3 text-left transition ${accountType === t.id ? "border-primary bg-primary/10 shadow-sm ring-1 ring-primary" : "hover:border-primary/50 hover:bg-muted/60"}`}><span className={`mb-2 grid size-7 place-items-center rounded-lg ${accountType === t.id ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground"}`}><Sparkles size={14} /></span><strong className="block text-sm">{t.title}</strong><span className="text-xs text-muted-foreground">{t.subtitle}</span></button>)}</div></div>
           {authMethod==="oauth" && (provider==="anthropic"||provider==="gemini") && (
             <fieldset className="grid gap-3">
               <legend className="mb-2 text-sm font-medium">添加方式</legend>
@@ -272,6 +277,7 @@ export function AddSource({ providers, routes={} }: { providers: Record<string, 
               {provider==="gemini"&&method==="code_assist"&&<Label className="grid gap-2">GCP 项目 ID<Input value={project} onChange={e=>setProject(e.target.value)} placeholder="留空自动检测"/></Label>}
             </fieldset>
           )}
+          {accountType==="ollama_credits"&&<Label className="grid gap-2">每月额度（USD）<Input name="monthly_credit_usd" required type="number" min="0.01" step="0.01" defaultValue={60}/></Label>}
           {endpoints && <fieldset className="grid min-w-0 gap-3">
             <legend className="mb-2 text-sm font-medium">API 协议</legend>
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
@@ -357,7 +363,7 @@ export function SupplierCenter({ id, name }: { id: number; name: string }) {
       <Card className="min-w-0 gap-4">
         <CardHeader className="flex flex-wrap items-center justify-between gap-3">
           <CardTitle>算力账号 · {data.Accounts.length}</CardTitle>
-          <AddSource routes={data.Routes} providers={data.Providers ?? { openai: data.Enabled }} />
+          <AddSource ollamaModels={data.OllamaModels} routes={data.Routes} providers={data.Providers ?? { openai: data.Enabled }} />
         </CardHeader>
         <CardContent className="grid min-w-0 gap-3">
           <CardDescription>

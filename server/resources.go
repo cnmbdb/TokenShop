@@ -23,6 +23,7 @@ type resource struct {
 	Created                       time.Time
 }
 type summary struct {
+	OllamaModels                              []string
 	Routes                                    channelRoutes
 	Providers                                 map[string]bool
 	Today, Yesterday, Pending, Settled, Total string
@@ -64,7 +65,7 @@ func (a *app) center(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u User)
 	if !approved(w, tx, u) {
 		return
 	}
-	v := summary{Routes: routesByChannel, Providers: map[string]bool{}, Enabled: a.enabled(), Accounts: []resource{}}
+	v := summary{OllamaModels: ollamaModels, Routes: routesByChannel, Providers: map[string]bool{}, Enabled: a.enabled(), Accounts: []resource{}}
 	for p := range providers {
 		v.Providers[p] = a.enabled() && ready(p)
 	}
@@ -323,6 +324,29 @@ func (a *app) resources(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u Us
 		if !valid {
 			fail(w, 400, "账号模式或协议与所选平台不匹配")
 			return
+		}
+		if p == "ollama_cloud" && action == "manual" {
+			if in.ModelMapping == nil {
+				in.ModelMapping = map[string]string{}
+				for _, m := range ollamaModels {
+					in.ModelMapping[m] = m
+				}
+			}
+			if len(in.ModelMapping) == 0 {
+				fail(w, 400, "Ollama Cloud 至少需要一个可计费模型")
+				return
+			}
+			if mode == "ollama_credits" {
+				credit := 60.0
+				if supplied, ok := credentials["monthly_credit_usd"]; ok {
+					credit, _ = supplied.(float64)
+				}
+				if credit <= 0 {
+					fail(w, 400, "请输入有效的每月额度")
+					return
+				}
+				safe["monthly_credit_usd"] = credit
+			}
 		}
 		if action == "models" {
 			var result struct {

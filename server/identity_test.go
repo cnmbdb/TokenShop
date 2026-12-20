@@ -16,7 +16,8 @@ import (
 )
 
 // Use a fresh namespace for every run. Never migrate the default database schema.
-func TestIdentity(t *testing.T) {
+func TestIdentity(t *testing.T) { testIdentity(t, false) }
+func testIdentity(t *testing.T, live bool) {
 	dsn := os.Getenv("TEST_DATABASE_URL")
 	if dsn == "" {
 		t.Skip("set TEST_DATABASE_URL to a dedicated PostgreSQL test DSN (keyword format)")
@@ -115,6 +116,18 @@ func TestIdentity(t *testing.T) {
 	review(1, "approved", "", 409)
 	call(memberCookie, "center", "", 403)
 	review(3, "approved", "", 204)
+	if live {
+		checkSub2API(t, scoped, func(action, body string) (int, string) {
+			req := httptest.NewRequest("POST", "/api/center/"+action, strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Origin", a.origin)
+			req.AddCookie(memberCookie)
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, req)
+			return w.Code, w.Body.String()
+		})
+		return
+	}
 	// Keep the mock scoped to this test so live upstream checks still use their real configuration.
 	t.Run("ResourceOAuth", func(t *testing.T) {
 		t.Setenv("TS_AUTO_PROVISION", "false")
