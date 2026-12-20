@@ -6,9 +6,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
 	"net/url"
 	"os"
 	"testing"
+	"time"
 )
 
 // Local-only opt-in test. Creates disposable accounts with dummy keys and
@@ -25,17 +28,58 @@ func checkSub2API(t *testing.T, db *sql.DB, call func(string, string) (int, stri
 	t.Setenv("SUB2API_ADMIN_API_KEY", "")
 	t.Setenv("TS_AUTO_PROVISION", "false")
 	t.Setenv("SUB2API_OAUTH_GROUP_ID", "2")
-	for _, p := range []string{"openai", "anthropic", "gemini", "grok", "antigravity"} {
-		data, _ := json.Marshal(map[string]string{"Name": "test-" + p, "Provider": p})
+	// Keep authorization URL generation, creation, readback and deletion real.
+	// Replace only the provider code exchange; this suite never signs in.
+	upstream, _ := url.Parse("http://sub2api:8080")
+	proxy := httputil.NewSingleHostReverseProxy(upstream)
+	testServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/admin/accounts/exchange-code", "/api/v1/admin/accounts/exchange-setup-token-code", "/api/v1/admin/openai/exchange-code", "/api/v1/admin/gemini/oauth/exchange-code", "/api/v1/admin/grok/oauth/exchange-code", "/api/v1/admin/antigravity/oauth/exchange-code":
+			var payload map[string]string
+			if json.NewDecoder(r.Body).Decode(&payload) != nil || payload["session_id"] == "" || payload["code"] != "dummy-code" {
+				http.Error(w, "invalid test exchange", 400)
+				return
+			}
+			creds := map[string]any{"access_token": "test-only-" + nonce(), "expires_at": time.Now().Add(time.Hour).Unix()}
+			if method := payload["oauth_type"]; method != "" {
+				creds["oauth_type"] = method
+			}
+			json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": creds})
+		default:
+			proxy.ServeHTTP(w, r)
+		}
+	}))
+	defer testServer.Close()
+	t.Setenv("SUB2API_URL", testServer.URL)
+	for _, c := range [][2]string{{"openai", "oauth"}, {"anthropic", "oauth"}, {"anthropic", "setup-token"}, {"gemini", "google_one"}, {"gemini", "code_assist"}, {"grok", "oauth"}, {"antigravity", "oauth"}} {
+		p, method := c[0], c[1]
+		name := "test-" + p + "-" + nonce()[:10]
+		data, _ := json.Marshal(map[string]string{"Name": name, "Provider": p, "AuthMethod": method})
 		status, body := call("start", string(data))
 		var reply struct{ URL string }
 		json.Unmarshal([]byte(body), &reply)
 		u, e := url.Parse(reply.URL)
 		if status != 200 || e != nil || u.Scheme != "https" || u.Query().Get("state") == "" {
-			t.Errorf("%s start %d", p, status)
-		} else {
-			t.Log(p, u.Host)
+			t.Errorf("%s %s start %d", p, method, status)
+			continue
 		}
+		cb, _ := json.Marshal(map[string]any{"Provider": p, "State": u.Query().Get("state"), "Code": "dummy-code", "Settings": accountSettings{Concurrency: 10, Priority: 1, AutoPauseOnExpiry: true}})
+		status, _ = call("finish", string(cb))
+		var id int64
+		err := db.QueryRow("SELECT upstream_id FROM supplier_resources WHERE name=$1", name).Scan(&id)
+		if status != 204 || err != nil {
+			t.Errorf("%s %s finish %d", p, method, status)
+		}
+		if id > 0 {
+			kind := "oauth"
+			if method == "setup-token" {
+				kind = method
+			}
+			verifyAccount(t, id, name, p, method, kind)
+		}
+	}
+	if os.Getenv("TS_TEST_OAUTH_ONLY") == "1" {
+		return
 	}
 	for p, modes := range routesByChannel {
 		for mode := range modes {
@@ -65,7 +109,10 @@ func checkKey(t *testing.T, p, mode string, call func(string, string) (int, stri
 	if json.Unmarshal([]byte(body), &created) != nil || created.ID <= 0 {
 		t.Fatal("missing id")
 	}
-	path := fmt.Sprintf("accounts/%d", created.ID)
+	verifyAccount(t, created.ID, name, p, mode, "apikey")
+}
+func verifyAccount(t *testing.T, id int64, name, p, mode, kind string) {
+	path := fmt.Sprintf("accounts/%d", id)
 	reqGet, _ := http.NewRequest("GET", "http://sub2api:8080/api/v1/admin/"+path, nil)
 	reqGet.Header.Set("Authorization", "Bearer "+os.Getenv("TS_TEST_LOCAL_SUB_JWT"))
 	res, err := http.DefaultClient.Do(reqGet)
@@ -77,13 +124,13 @@ func checkKey(t *testing.T, p, mode string, call func(string, string) (int, stri
 		Data struct{ Name, Platform, Status, Type string }
 	}
 	if json.NewDecoder(res.Body).Decode(&result) != nil || result.Data.Name != "ts-2-"+name {
-		t.Errorf("could not verify test ownership: %s %d", p, created.ID)
+		t.Errorf("could not verify test ownership: %s %d", p, id)
 		return
 	}
 	if err := sub2apiRequest(context.Background(), "DELETE", path, nil); err != nil {
-		t.Error("cleanup", p, created.ID)
+		t.Error("cleanup", p, id)
 	}
-	if result.Data.Status != "inactive" || result.Data.Platform != p || result.Data.Type != "apikey" {
+	if result.Data.Status != "inactive" || result.Data.Platform != p || result.Data.Type != kind {
 		t.Error("unexpected state", p, result.Data.Status, result.Data.Platform, result.Data.Type)
 		return
 	}

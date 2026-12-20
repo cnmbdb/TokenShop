@@ -89,3 +89,18 @@ func TestOpenAISettings(t *testing.T) {
 		}
 	}
 }
+
+func TestOAuthUpstreamFailure(t *testing.T) {
+	t.Setenv("TS_AUTO_PROVISION", "false")
+	for _, status := range []int{401, 403, 423, 429} {
+		remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "private", status) }))
+		t.Setenv("SUB2API_URL", remote.URL)
+		for _, p := range []string{"openai", "gemini", "anthropic", "antigravity", "grok"} {
+			_, _, _, err := authorize(context.Background(), p, oauthRedirectURI(), "oauth", "")
+			if err != upstreamStatus(status) || upstreamHint(err, "fallback") == "fallback" {
+				t.Error(p, status, err)
+			}
+		}
+		remote.Close()
+	}
+}

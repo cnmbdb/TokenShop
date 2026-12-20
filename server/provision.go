@@ -80,16 +80,22 @@ func authorize(ctx context.Context, p, redirect, method, project string) (string
 			}
 		}
 		out, e := oauthCall(ctx, nativePath(p, method, false), body)
+		if e != nil {
+			return "", "", "", e
+		}
 		u, err := url.Parse(out.Data.URL)
-		if e != nil || err != nil || u.Scheme != "https" || u.Host != nativeHosts[p] || u.User != nil || u.Query().Get("state") == "" || out.Data.Session == "" {
+		if err != nil || u.Scheme != "https" || u.Host != nativeHosts[p] || u.User != nil || u.Query().Get("state") == "" || out.Data.Session == "" {
 			return "", "", "", unavailable
 		}
 		return u.String(), u.Query().Get("state"), "sub:" + method + ":" + out.Data.Session, nil
 	}
 	if p == "openai" {
 		out, e := oauthCall(ctx, "openai/generate-auth-url", map[string]string{"redirect_uri": redirect})
+		if e != nil {
+			return "", "", "", e
+		}
 		target, err := url.Parse(out.Data.URL)
-		if e != nil || err != nil || target.Scheme != "https" || target.Host != "auth.openai.com" || target.User != nil || target.Query().Get("state") == "" || target.Query().Get("redirect_uri") != redirect || out.Data.Session == "" {
+		if err != nil || target.Scheme != "https" || target.Host != "auth.openai.com" || target.User != nil || target.Query().Get("state") == "" || target.Query().Get("redirect_uri") != redirect || out.Data.Session == "" {
 			return "", "", "", errors.New("invalid authorization url")
 		}
 		return target.String(), target.Query().Get("state"), out.Data.Session, nil
@@ -154,7 +160,7 @@ func exchange(ctx context.Context, p, redirect, code, state, verifier string) (m
 	}
 	return creds, nil
 }
-func (a *app) provision(ctx context.Context, id, owner, group int64, p, session, code, state, redirect string, auto bool, mapping map[string]string, options, fields map[string]any) error {
+func (a *app) provision(ctx context.Context, id, owner, group int64, p, alias, session, code, state, redirect string, auto bool, mapping map[string]string, options, fields map[string]any) error {
 	name := fmt.Sprintf("tokenshop-%d-%d", owner, id)
 	stage := func(step string) error {
 		result, e := a.db.Exec("UPDATE supplier_resources SET stage=$1 WHERE id=$2 AND status='checking' AND EXISTS(SELECT FROM suppliers WHERE user_id=$3 AND status='approved')", step, id, owner)
@@ -168,6 +174,9 @@ func (a *app) provision(ctx context.Context, id, owner, group int64, p, session,
 	}
 	path := "openai/create-from-oauth"
 	input := map[string]any{"name": name, "concurrency": 1, "priority": 1}
+	if !auto {
+		input["name"] = fmt.Sprintf("ts-%d-%s", owner, alias)
+	}
 	if p == "openai" && len(mapping) == 0 && len(options) == 0 && len(fields) == 0 {
 		input["code"] = code
 		input["state"] = state
@@ -207,6 +216,14 @@ func (a *app) provision(ctx context.Context, id, owner, group int64, p, session,
 			creds = result.Data
 			if token, _ := creds["access_token"].(string); token == "" {
 				return unavailable
+			}
+			if expiry, ok := creds["expires_at"].(float64); ok && expiry > 0 {
+				switch p {
+				case "grok", "openai":
+					creds["expires_at"] = time.Unix(int64(expiry), 0).UTC().Format(time.RFC3339)
+				case "gemini", "antigravity":
+					creds["expires_at"] = strconv.FormatInt(int64(expiry), 10)
+				}
 			}
 			if extra, ok := creds["extra"]; ok {
 				input["extra"] = extra

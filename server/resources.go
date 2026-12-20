@@ -148,6 +148,23 @@ func oauthCall(ctx context.Context, path string, data any) (oauthReply, error) {
 	err := adminPost(ctx, path, data, &out, &out.Code)
 	return out, err
 }
+
+type upstreamStatus int
+
+func (status upstreamStatus) Error() string { return fmt.Sprintf("Sub2API HTTP %d", status) }
+func upstreamHint(err error, fallback string) string {
+	switch err {
+	case upstreamStatus(401):
+		return "Sub2API 管理凭据无效或已过期，请联系管理员更新"
+	case upstreamStatus(403):
+		return "Sub2API 拒绝该操作，请联系管理员核对接口权限"
+	case upstreamStatus(423):
+		return "Sub2API 管理接口已锁定，请管理员登录检查合规确认"
+	case upstreamStatus(429):
+		return "Sub2API 请求过于频繁，请稍后重试"
+	}
+	return fallback
+}
 func adminPost(ctx context.Context, path string, data, out any, code **int) error {
 	b, e := json.Marshal(data)
 	if e != nil {
@@ -169,7 +186,10 @@ func adminPost(ctx context.Context, path string, data, out any, code **int) erro
 		return e
 	}
 	defer res.Body.Close()
-	if (res.StatusCode != 200 && res.StatusCode != 201) || json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(out) != nil || (*code) == nil || *(*code) != 0 {
+	if res.StatusCode != 200 && res.StatusCode != 201 {
+		return upstreamStatus(res.StatusCode)
+	}
+	if json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(out) != nil || (*code) == nil || *(*code) != 0 {
 		return errors.New("sub2api oauth failed")
 	}
 	return nil
@@ -261,7 +281,11 @@ func (a *app) resources(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u Us
 		}
 		link, state, session, e := authorize(r.Context(), p, redirect, method, strings.TrimSpace(in.ProjectID))
 		if e != nil {
-			fail(w, 502, "未获得有效授权链接")
+			hint := "未获得有效授权链接"
+			if p == "gemini" && method == "ai_studio" && e == upstreamStatus(400) {
+				hint = "请确认 Sub2API 已配置 AI Studio OAuth 客户端，或改用 Google One / Code Assist"
+			}
+			fail(w, 502, upstreamHint(e, hint))
 			return
 		}
 		group := groupID()
@@ -354,7 +378,7 @@ func (a *app) resources(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u Us
 				Data struct{ Models []string }
 			}
 			if err := adminPost(ctx, "accounts/models/sync-upstream-preview", map[string]any{"platform": p, "type": "apikey", "api_key": key, "base_url": safe["base_url"]}, &result, &result.Code); err != nil || len(result.Data.Models) == 0 {
-				fail(w, 502, "未获取到模型，请检查 API Key 或手动添加模型")
+				fail(w, 502, upstreamHint(err, "未获取到模型，请检查 API Key 或手动添加模型"))
 				return
 			}
 			respond(w, result.Data.Models)
@@ -376,7 +400,7 @@ func (a *app) resources(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u Us
 		}
 		account, e := oauthCall(ctx, "accounts", payload)
 		if e != nil || account.Data.ID <= 0 || account.Data.Platform != p {
-			fail(w, 502, "Sub2API 未接受该账号数据，请检查凭证格式")
+			fail(w, 502, upstreamHint(e, "Sub2API 未接受该账号，请检查账号模式、模型限制及分组配置"))
 			return
 		}
 		if e = sub2apiRequest(ctx, "PUT", fmt.Sprintf("accounts/%d", account.Data.ID), map[string]string{"status": "inactive"}); e != nil {
@@ -395,10 +419,10 @@ func (a *app) resources(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u Us
 			return
 		}
 		var id int64
-		var session, p string
+		var session, p, alias string
 		var auto bool
 		var group int64
-		e := tx.QueryRow(`SELECT id,upstream_session,provider,automatic,group_id FROM supplier_resources WHERE owner_id=$1 AND state_digest=$2 AND expires>now() AND status='pending' FOR UPDATE`, u.ID, digest(in.State)).Scan(&id, &session, &p, &auto, &group)
+		e := tx.QueryRow(`SELECT id,upstream_session,provider,automatic,group_id,name FROM supplier_resources WHERE owner_id=$1 AND state_digest=$2 AND expires>now() AND status='pending' FOR UPDATE`, u.ID, digest(in.State)).Scan(&id, &session, &p, &auto, &group, &alias)
 		if e == nil && ((in.Provider != "" && in.Provider != p) || auto != automatic() || !ready(p) || (!auto && p == "openai" && group != groupID())) {
 			fail(w, 409, "配置已更新，请重新授权")
 			return
@@ -422,7 +446,7 @@ func (a *app) resources(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u Us
 		}
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 80*time.Second)
 		defer cancel()
-		if e = a.provision(ctx, id, u.ID, group, p, session, in.Code, in.State, redirect, auto, in.ModelMapping, extra, fields); e != nil {
+		if e = a.provision(ctx, id, u.ID, group, p, alias, session, in.Code, in.State, redirect, auto, in.ModelMapping, extra, fields); e != nil {
 			fail(w, 502, "授权或配置待核对，请联系管理员，勿重复添加")
 			return
 		}
