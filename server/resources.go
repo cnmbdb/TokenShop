@@ -23,6 +23,7 @@ type resource struct {
 	Created                       time.Time
 }
 type summary struct {
+	OllamaModels                              []string
 	Routes                                    channelRoutes
 	Providers                                 map[string]bool
 	Today, Yesterday, Pending, Settled, Total string
@@ -64,7 +65,7 @@ func (a *app) center(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u User)
 	if !approved(w, tx, u) {
 		return
 	}
-	v := summary{Routes: routesByChannel, Providers: map[string]bool{}, Enabled: a.enabled(), Accounts: []resource{}}
+	v := summary{OllamaModels: ollamaModels, Routes: routesByChannel, Providers: map[string]bool{}, Enabled: a.enabled(), Accounts: []resource{}}
 	for p := range providers {
 		v.Providers[p] = a.enabled() && ready(p)
 	}
@@ -147,12 +148,32 @@ func oauthCall(ctx context.Context, path string, data any) (oauthReply, error) {
 	err := adminPost(ctx, path, data, &out, &out.Code)
 	return out, err
 }
+
+type upstreamStatus int
+
+func (status upstreamStatus) Error() string { return fmt.Sprintf("Sub2API HTTP %d", status) }
+func upstreamHint(err error, fallback string) string {
+	switch err {
+	case upstreamStatus(401):
+		return "Sub2API 管理凭据无效或已过期，请联系管理员更新"
+	case upstreamStatus(403):
+		return "Sub2API 拒绝该操作，请联系管理员核对接口权限"
+	case upstreamStatus(423):
+		return "Sub2API 管理接口已锁定，请管理员登录检查合规确认"
+	case upstreamStatus(429):
+		return "Sub2API 请求过于频繁，请稍后重试"
+	}
+	return fallback
+}
 func adminPost(ctx context.Context, path string, data, out any, code **int) error {
 	b, e := json.Marshal(data)
 	if e != nil {
 		return e
 	}
-	req, e := http.NewRequestWithContext(ctx, "POST", strings.TrimRight(os.Getenv("SUB2API_URL"), "/")+"/api/v1/admin/"+path, bytes.NewReader(b))
+	return adminJSON(ctx, http.MethodPost, path, bytes.NewReader(b), out, code)
+}
+func adminJSON(ctx context.Context, method, path string, body io.Reader, out any, code **int) error {
+	req, e := http.NewRequestWithContext(ctx, method, strings.TrimRight(os.Getenv("SUB2API_URL"), "/")+"/api/v1/admin/"+path, body)
 	if e != nil {
 		return e
 	}
@@ -168,7 +189,10 @@ func adminPost(ctx context.Context, path string, data, out any, code **int) erro
 		return e
 	}
 	defer res.Body.Close()
-	if (res.StatusCode != 200 && res.StatusCode != 201) || json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(out) != nil || (*code) == nil || *(*code) != 0 {
+	if res.StatusCode != 200 && res.StatusCode != 201 {
+		return upstreamStatus(res.StatusCode)
+	}
+	if json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(out) != nil || (*code) == nil || *(*code) != 0 {
 		return errors.New("sub2api oauth failed")
 	}
 	return nil
@@ -226,6 +250,31 @@ func (a *app) resources(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u Us
 		}
 	}
 	switch action {
+	case "gemini-capabilities":
+		if !a.enabled() {
+			fail(w, 409, "尚未配置 Sub2API 授权")
+			return
+		}
+		if err := tx.Commit(); err != nil {
+			internal(w, err)
+			return
+		}
+		if automatic() {
+			respond(w, map[string]bool{"automatic": true, "aiStudio": ready("gemini")})
+			return
+		}
+		var caps struct {
+			Code *int
+			Data struct {
+				Enabled *bool `json:"ai_studio_oauth_enabled"`
+			}
+		}
+		err := adminJSON(r.Context(), http.MethodGet, "gemini/oauth/capabilities", nil, &caps, &caps.Code)
+		if err != nil || caps.Data.Enabled == nil {
+			fail(w, 502, upstreamHint(err, "无法读取 Gemini 授权配置"))
+			return
+		}
+		respond(w, map[string]bool{"automatic": false, "aiStudio": *caps.Data.Enabled})
 	case "start":
 		name := strings.TrimSpace(in.Name)
 		if name == "" || len([]rune(name)) > 48 {
@@ -260,7 +309,11 @@ func (a *app) resources(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u Us
 		}
 		link, state, session, e := authorize(r.Context(), p, redirect, method, strings.TrimSpace(in.ProjectID))
 		if e != nil {
-			fail(w, 502, "未获得有效授权链接")
+			hint := "未获得有效授权链接"
+			if p == "gemini" && method == "ai_studio" && e == upstreamStatus(400) {
+				hint = "请确认 Sub2API 已配置 AI Studio OAuth 客户端，或改用 Google One / Code Assist"
+			}
+			fail(w, 502, upstreamHint(e, hint))
 			return
 		}
 		group := groupID()
@@ -324,13 +377,36 @@ func (a *app) resources(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u Us
 			fail(w, 400, "账号模式或协议与所选平台不匹配")
 			return
 		}
+		if p == "ollama_cloud" && action == "manual" {
+			if in.ModelMapping == nil {
+				in.ModelMapping = map[string]string{}
+				for _, m := range ollamaModels {
+					in.ModelMapping[m] = m
+				}
+			}
+			if len(in.ModelMapping) == 0 {
+				fail(w, 400, "Ollama Cloud 至少需要一个可计费模型")
+				return
+			}
+			if mode == "ollama_credits" {
+				credit := 60.0
+				if supplied, ok := credentials["monthly_credit_usd"]; ok {
+					credit, _ = supplied.(float64)
+				}
+				if credit <= 0 {
+					fail(w, 400, "请输入有效的每月额度")
+					return
+				}
+				safe["monthly_credit_usd"] = credit
+			}
+		}
 		if action == "models" {
 			var result struct {
 				Code *int
 				Data struct{ Models []string }
 			}
 			if err := adminPost(ctx, "accounts/models/sync-upstream-preview", map[string]any{"platform": p, "type": "apikey", "api_key": key, "base_url": safe["base_url"]}, &result, &result.Code); err != nil || len(result.Data.Models) == 0 {
-				fail(w, 502, "未获取到模型，请检查 API Key 或手动添加模型")
+				fail(w, 502, upstreamHint(err, "未获取到模型，请检查 API Key 或手动添加模型"))
 				return
 			}
 			respond(w, result.Data.Models)
@@ -352,29 +428,50 @@ func (a *app) resources(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u Us
 		}
 		account, e := oauthCall(ctx, "accounts", payload)
 		if e != nil || account.Data.ID <= 0 || account.Data.Platform != p {
-			fail(w, 502, "Sub2API 未接受该账号数据，请检查凭证格式")
+			fail(w, 502, upstreamHint(e, "Sub2API 未接受该账号，请检查账号模式、模型限制及分组配置"))
 			return
 		}
-		if e = sub2apiRequest(ctx, "PUT", fmt.Sprintf("accounts/%d", account.Data.ID), map[string]string{"status": "inactive"}); e != nil {
-			fail(w, 502, "上游已创建但暂停失败，请联系管理员核对")
-			return
-		}
-		_, e = a.db.Exec(`INSERT INTO supplier_resources(owner_id,name,group_id,upstream_id,status,provider,automatic,stage) VALUES($1,$2,$3,$4,'paused',$5,false,'ready')`, u.ID, name, group, account.Data.ID, p)
+		var resourceID int64
+		e = a.db.QueryRowContext(ctx, `INSERT INTO supplier_resources(owner_id,name,group_id,upstream_id,status,provider,automatic,stage) VALUES($1,$2,$3,$4,'checking',$5,false,'pause') RETURNING id`, u.ID, name, group, account.Data.ID, p).Scan(&resourceID)
 		if e != nil {
-			internal(w, e)
+			// Even if the local write failed, try to keep this account out of rotation.
+			rescue, stop := context.WithTimeout(context.Background(), 12*time.Second)
+			defer stop()
+			_ = sub2apiRequest(rescue, "PUT", fmt.Sprintf("accounts/%d", account.Data.ID), map[string]string{"status": "inactive"})
+			w.Header().Set("X-Account-Submission", "review")
+			fail(w, 502, "上游已创建，本地记录失败，请联系管理员核对，勿重复添加")
+			return
+		}
+		if e = a.completePause(ctx, u.ID, resourceID); e != nil {
+			w.Header().Set("X-Account-Submission", "review")
+			fail(w, 502, "账号已创建，请关闭弹窗并在账号列表重试暂停，勿重复添加")
 			return
 		}
 		respond(w, map[string]any{"id": account.Data.ID, "name": upstreamName, "status": "paused"})
+	case "retry-pause":
+		if err := tx.Commit(); err != nil {
+			internal(w, err)
+			return
+		}
+		if err := a.completePause(r.Context(), u.ID, in.ID); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				fail(w, 409, "该账号没有待重试的暂停操作")
+				return
+			}
+			fail(w, 502, "暂停失败，请稍后重试或联系管理员")
+			return
+		}
+		w.WriteHeader(204)
 	case "finish":
 		if in.Code == "" || in.State == "" {
 			fail(w, 400, "回调参数不完整")
 			return
 		}
 		var id int64
-		var session, p string
+		var session, p, alias string
 		var auto bool
 		var group int64
-		e := tx.QueryRow(`SELECT id,upstream_session,provider,automatic,group_id FROM supplier_resources WHERE owner_id=$1 AND state_digest=$2 AND expires>now() AND status='pending' FOR UPDATE`, u.ID, digest(in.State)).Scan(&id, &session, &p, &auto, &group)
+		e := tx.QueryRow(`SELECT id,upstream_session,provider,automatic,group_id,name FROM supplier_resources WHERE owner_id=$1 AND state_digest=$2 AND expires>now() AND status='pending' FOR UPDATE`, u.ID, digest(in.State)).Scan(&id, &session, &p, &auto, &group, &alias)
 		if e == nil && ((in.Provider != "" && in.Provider != p) || auto != automatic() || !ready(p) || (!auto && p == "openai" && group != groupID())) {
 			fail(w, 409, "配置已更新，请重新授权")
 			return
@@ -398,7 +495,8 @@ func (a *app) resources(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u Us
 		}
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 80*time.Second)
 		defer cancel()
-		if e = a.provision(ctx, id, u.ID, group, p, session, in.Code, in.State, redirect, auto, in.ModelMapping, extra, fields); e != nil {
+		if e = a.provision(ctx, id, u.ID, group, p, alias, session, in.Code, in.State, redirect, auto, in.ModelMapping, extra, fields); e != nil {
+			w.Header().Set("X-Account-Submission", "review")
 			fail(w, 502, "授权或配置待核对，请联系管理员，勿重复添加")
 			return
 		}
@@ -462,4 +560,25 @@ func (a *app) resources(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u Us
 		}
 		a.afterChange(w, tx, in.ID, audit(tx, u.ID, "算力账号 "+action, fmt.Sprint(in.ID)))
 	}
+}
+
+// Retry only the idempotent status update. Never replay creation or code exchange.
+func (a *app) completePause(ctx context.Context, owner, id int64) error {
+	tx, err := a.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var upstream int64
+	err = tx.QueryRowContext(ctx, `SELECT upstream_id FROM supplier_resources WHERE id=$1 AND owner_id=$2 AND status='checking' AND stage='pause' AND NOT automatic AND upstream_id>0 FOR UPDATE`, id, owner).Scan(&upstream)
+	if err != nil {
+		return err
+	}
+	if err = sub2apiRequest(ctx, http.MethodPut, fmt.Sprintf("accounts/%d", upstream), map[string]string{"status": "inactive"}); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, "UPDATE supplier_resources SET status='paused',stage='ready' WHERE id=$1", id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }

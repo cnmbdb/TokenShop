@@ -62,3 +62,6 @@ func keyCredentials(provider, mode, protocol, key string) (map[string]any, bool)
 	}
 	return out, true
 }
+
+// Matches the Ollama Cloud whitelist in the deployed Sub2API catalog.
+var ollamaModels = []string{"nemotron-3-super", "glm-5.3", "gpt-oss:120b", "glm-5.3-flash", "kimi-k2.6", "kimi-k3", "deepseek-v4.1-flash", "minimax-m2.7", "mistral-large-3:675b", "glm-5.1", "glm-5.2", "gpt-oss:20b", "qwen3.5:397b", "kimi-k2.7-code", "nemotron-3-nano:30b", "minimax-m3", "gemma4:31b", "nemotron-3-ultra", "deepseek-v4-flash:0731", "deepseek-v4-pro:0813"}

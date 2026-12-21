@@ -21,7 +21,7 @@ export function ModelRules({provider,mode,protocol,canSync,value,change}:{
     setFrom("");setTo("");
   }
   return <section className="grid min-w-0 gap-3">
-    <Label>模型限制（可选）</Label>
+    <Label>模型限制（{provider==="ollama_cloud"?"必选":"可选"}）</Label>
     <div className="grid grid-cols-2 gap-2">
       {["模型白名单","模型映射"].map((label,i)=><Button key={label} type="button" aria-pressed={map===!!i} variant={map===!!i?"default":"secondary"} onClick={()=>setMap(!!i)}>{label}</Button>)}
     </div>
@@ -45,6 +45,6 @@ export function ModelRules({provider,mode,protocol,canSync,value,change}:{
       {map&&<Input className="min-w-32 flex-1" maxLength={150} value={to} onChange={e=>setTo(e.target.value)} placeholder="上游模型"/>}
       <Button type="button" onClick={add} disabled={!from.trim()||(map&&!to.trim())}>{map?"添加映射":"填入"}</Button>
     </div>
-    <p className="text-xs text-muted-foreground">已选择 {entries.length} 个模型，留空不限制。白名单和映射共用上方列表。</p>
+    <p className="text-xs text-muted-foreground">已选择 {entries.length} 个模型，{provider==="ollama_cloud"?"至少选择一个可计费模型。":"留空不限制。"}白名单和映射共用上方列表。</p>
   </section>
 }

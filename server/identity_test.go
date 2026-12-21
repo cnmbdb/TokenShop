@@ -16,7 +16,8 @@ import (
 )
 
 // Use a fresh namespace for every run. Never migrate the default database schema.
-func TestIdentity(t *testing.T) {
+func TestIdentity(t *testing.T) { testIdentity(t, false) }
+func testIdentity(t *testing.T, live bool) {
 	dsn := os.Getenv("TEST_DATABASE_URL")
 	if dsn == "" {
 		t.Skip("set TEST_DATABASE_URL to a dedicated PostgreSQL test DSN (keyword format)")
@@ -115,7 +116,37 @@ func TestIdentity(t *testing.T) {
 	review(1, "approved", "", 409)
 	call(memberCookie, "center", "", 403)
 	review(3, "approved", "", 204)
+	if live {
+		checkSub2API(t, scoped, func(action, body string) (int, string) {
+			req := httptest.NewRequest("POST", "/api/center/"+action, strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Origin", a.origin)
+			req.AddCookie(memberCookie)
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, req)
+			return w.Code, w.Body.String()
+		})
+		return
+	}
 	// Keep the mock scoped to this test so live upstream checks still use their real configuration.
+	t.Run("GeminiCapabilities", func(t *testing.T) {
+		t.Setenv("TS_AUTO_PROVISION", "false")
+		t.Setenv("SUB2API_ADMIN_API_KEY", "test-key")
+		for _, enabled := range []bool{false, true} {
+			mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/api/v1/admin/gemini/oauth/capabilities" || r.Method != "GET" || r.Header.Get("x-api-key") != "test-key" {
+					t.Error("invalid capabilities request")
+				}
+				fmt.Fprintf(w, `{"code":0,"data":{"ai_studio_oauth_enabled":%t,"private":"hidden"}}`, enabled)
+			}))
+			t.Setenv("SUB2API_URL", mock.URL)
+			body := call(memberCookie, "center/gemini-capabilities", "{}", 200).Body.String()
+			mock.Close()
+			if !strings.Contains(body, fmt.Sprintf(`"aiStudio":%t`, enabled)) || strings.Contains(body, "hidden") {
+				t.Fatal("unexpected capabilities")
+			}
+		}
+	})
 	t.Run("ResourceOAuth", func(t *testing.T) {
 		t.Setenv("TS_AUTO_PROVISION", "false")
 		mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -453,6 +484,46 @@ func TestIdentity(t *testing.T) {
 			if err := scoped.QueryRow("SELECT EXISTS(SELECT FROM supplier_resources WHERE upstream_id=$1 AND status='paused' AND upstream_session IS NULL)", id).Scan(&ok); err != nil || !ok {
 				t.Fatal("missing completed account")
 			}
+		}
+	})
+	t.Run("RetryInitialPause", func(t *testing.T) {
+		t.Setenv("TS_AUTO_PROVISION", "false")
+		t.Setenv("SUB2API_ADMIN_API_KEY", "test-key")
+		var creates, pauses atomic.Int32
+		remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/v1/admin/accounts":
+				creates.Add(1)
+				fmt.Fprint(w, `{"code":0,"data":{"id":901,"platform":"kimi"}}`)
+			case "/api/v1/admin/accounts/901":
+				if r.Method != "PUT" {
+					t.Error("unexpected method")
+				}
+				if pauses.Add(1) == 1 {
+					http.Error(w, "timeout", 504)
+					return
+				}
+				fmt.Fprint(w, `{"code":0}`)
+			default:
+				t.Error("unexpected request")
+			}
+		}))
+		defer remote.Close()
+		t.Setenv("SUB2API_URL", remote.URL)
+		if got := call(memberCookie, "center/manual", `{"Name":"retry","Provider":"kimi","Credentials":{"api_key":"demo"}}`, 502).Header().Get("X-Account-Submission"); got != "review" {
+			t.Fatal("missing non-replayable response marker")
+		}
+		var id int64
+		if err := scoped.QueryRow("SELECT id FROM supplier_resources WHERE upstream_id=901 AND stage='pause' AND status='checking'").Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		body := fmt.Sprintf(`{"ID":%d}`, id)
+		call(memberCookie, "center/enable", body, 409)
+		call(memberCookie, "center/retry-pause", body, 204)
+		call(memberCookie, "center/retry-pause", body, 409)
+		var status string
+		if err := scoped.QueryRow("SELECT status FROM supplier_resources WHERE id=$1 AND stage='ready'", id).Scan(&status); err != nil || status != "paused" || creates.Load() != 1 || pauses.Load() != 2 {
+			t.Fatal("pause retry failed")
 		}
 	})
 	review(4, "suspended", "check", 204)
