@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -276,6 +277,8 @@ func (a *app) handler() http.Handler {
 	m.HandleFunc("POST /api/integrations/{provider}", a.guard("integrations.manage", probeIntegration))
 	m.HandleFunc("GET /api/roles", a.guard("roles.manage", listRoles))
 	m.HandleFunc("POST /api/roles", a.guard("roles.manage", saveRole))
+	m.HandleFunc("GET /api/sales", a.guard("", a.sales))
+	m.HandleFunc("POST /api/sales", a.guard("", a.sales))
 	m.HandleFunc("GET /api/center", a.guard("", a.center))
 	m.HandleFunc("POST /api/center/{action}", a.guard("", a.resources))
 	m.HandleFunc("GET /api/supplier", a.guard("", supplierList))
@@ -325,6 +328,7 @@ func main() {
 	}
 	a := app{db, origin, secure}
 	go a.monitor()
+	go a.saleWorker(context.Background())
 	listen := "127.0.0.1:8080"
 	var handler http.Handler = a.handler()
 	if os.Getenv("TOKSHOP_CONTAINER") == "1" {

@@ -366,8 +366,8 @@ func (a *app) resources(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u Us
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 20*time.Second)
 		defer cancel()
 		key, _ := credentials["api_key"].(string)
-		if strings.TrimSpace(key) == "" || automatic() {
-			fail(w, 400, "需要 API Key 和非自动开通模式")
+		if strings.TrimSpace(key) == "" {
+			fail(w, 400, "请输入 API Key")
 			return
 		}
 		mode, _ := credentials["account_mode"].(string)
@@ -528,6 +528,22 @@ func (a *app) resources(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u Us
 		}
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 15*time.Second)
 		defer cancel()
+		if action == "delete" {
+			var ch int64
+			var provider string
+			if err := tx.QueryRow("SELECT coalesce(channel_id,0),provider FROM supplier_resources WHERE owner_id=$1 AND id=$2 FOR UPDATE", u.ID, in.ID).Scan(&ch, &provider); err != nil {
+				internal(w, err)
+				return
+			}
+			if ch > 0 {
+				v := node{ID: in.ID, Owner: u.ID, Channel: ch, Provider: provider}
+				path := fmt.Sprintf("/api/channel/%d", ch)
+				if !v.channel(ctx, path) || v.Status == 1 && (!poolAPI(ctx, false, path+"/status", 2, nil) || !v.channel(ctx, path) || v.Status != 2) {
+					fail(w, 502, "未能确认 New API 渠道已下架，暂未删除")
+					return
+				}
+			}
+		}
 		if upstreamID > 0 {
 			if action == "delete" {
 				e = sub2apiRequest(ctx, http.MethodDelete, fmt.Sprintf("accounts/%d", upstreamID), nil)

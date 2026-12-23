@@ -1,0 +1,133 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestLocalSale(t *testing.T) {
+	if os.Getenv("TS_SALE_QA") == "" {
+		t.Skip("requires disposable local New API and PostgreSQL")
+	}
+	t.Setenv("SUB2API_URL", "http://sub2api:8080")
+	t.Setenv("SUB2API_ADMIN_JWT", os.Getenv("TS_TEST_LOCAL_SUB_JWT"))
+	t.Setenv("NEW_API_URL", "http://ts-sale-qa:3000")
+	t.Setenv("NEW_API_USER_ID", "1")
+	t.Setenv("SUB2API_OAUTH_GROUP_ID", "2")
+	t.Setenv("TS_AUTO_PROVISION", "false")
+	db, err := sql.Open("postgres", os.Getenv("TEST_DATABASE_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err = migrate(db); err != nil {
+		t.Fatal(err)
+	}
+	if err = bootstrap(db, "test@example.test", "dummy-test-pass"); err != nil {
+		t.Fatal(err)
+	}
+	a := app{db, "https://test.example", true}
+	h := a.handler()
+	var cookie *http.Cookie
+	call := func(path, body string) *httptest.ResponseRecorder {
+		method := "POST"
+		if body == "" {
+			method = "GET"
+		}
+		r := httptest.NewRequest(method, "/api/"+path, strings.NewReader(body))
+		if cookie != nil {
+			r.AddCookie(cookie)
+		}
+		r.Header.Set("Origin", a.origin)
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code >= 300 {
+			t.Fatalf("%s %d %s", path, w.Code, w.Body.String())
+		}
+		return w
+	}
+	cookie = call("login", `{"Email":"test@example.test","Password":"dummy-test-pass"}`).Result().Cookies()[0]
+	call("supplier", `{"Name":"demo","Description":"test"}`)
+	if _, err = db.Exec("UPDATE suppliers SET status='approved'"); err != nil {
+		t.Fatal(err)
+	}
+	id := time.Now().Unix()
+	if _, err = db.Exec(fmt.Sprintf("ALTER SEQUENCE supplier_resources_id_seq RESTART WITH %d", id)); err != nil {
+		t.Fatal(err)
+	}
+	call("sales", `{"Provider":"openai","Models":"gpt-4o","Enabled":true,"Ratio":1.25}`)
+	call("center/manual", fmt.Sprintf(`{"Name":"saleqa-%d","Provider":"openai","Credentials":{"api_key":"dummy-%d"}}`, id, id))
+	ctx := context.Background()
+	defer func() {
+		var account, group, user, channel int64
+		if db.QueryRow("select upstream_id,group_id,coalesce(service_user_id,0),coalesce(channel_id,0) from supplier_resources where id=$1", id).Scan(&account, &group, &user, &channel) != nil {
+			return
+		}
+		t.Log("QA identifiers", id, account, group, user, channel)
+		if err := sub2apiRequest(ctx, "DELETE", fmt.Sprintf("accounts/%d", account), nil); err != nil {
+			t.Error("cleanup account")
+		}
+		if user > 0 {
+			if err := sub2apiRequest(ctx, "DELETE", fmt.Sprintf("users/%d", user), nil); err != nil {
+				t.Error("cleanup user")
+			}
+		}
+		if group > 2 {
+			if err := sub2apiRequest(ctx, "DELETE", fmt.Sprintf("groups/%d", group), nil); err != nil {
+				t.Error("cleanup group")
+			}
+		}
+	}()
+	read := func() sale {
+		var response struct{ Accounts []sale }
+		if json.Unmarshal(call("sales", "").Body.Bytes(), &response) != nil || len(response.Accounts) != 1 {
+			t.Fatal("sales read")
+		}
+		return response.Accounts[0]
+	}
+	workerCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() { defer close(done); a.saleWorker(workerCtx) }()
+	defer func() { cancel(); <-done }()
+	awaitSync := func(listed bool) {
+		deadline := time.Now().Add(45 * time.Second)
+		for {
+			v := read()
+			if v.Phase == "synced" && v.Listed == listed {
+				t.Log(v)
+				return
+			}
+			if v.Issue != "" || time.Now().After(deadline) {
+				t.Fatal("worker sync failed", v)
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+	}
+	awaitSync(false)
+	if read().Applied != 1.25 {
+		t.Fatal("price not applied")
+	}
+	call("pool", fmt.Sprintf(`{"ID":%d,"Enabled":true}`, id))
+	t.Log(read())
+	if !read().Listed {
+		t.Fatal("listing not available")
+	}
+	for _, flag := range []bool{true, false} {
+		call("sales", fmt.Sprintf(`{"ID":%d,"Models":"gpt-4o","Enabled":%t,"Ratio":0.85}`, id, flag))
+		awaitSync(flag)
+		v := read()
+		t.Log(v)
+		if v.Applied != 0.85 || v.Listed != flag || v.Phase != "synced" {
+			t.Fatal("repricing or stop failed")
+		}
+	}
+}

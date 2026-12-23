@@ -1,0 +1,298 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"regexp"
+	"strings"
+	"time"
+)
+
+type sale struct {
+	ID                         int64
+	Provider, Models           string
+	Enabled                    bool
+	Ratio                      float64
+	Name, Phase, Issue, Health string
+	Channel                    int64
+	Applied                    float64
+	Approved, Active, Listed   bool
+}
+
+var modelID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9./:_+-]{0,127}$`)
+
+func saleModels(raw string) (string, bool) {
+	var result []string
+	seen := map[string]bool{}
+	for _, m := range strings.Split(raw, ",") {
+		m = strings.TrimSpace(m)
+		if !modelID.MatchString(m) {
+			return "", false
+		}
+		if !seen[m] {
+			result = append(result, m)
+			seen[m] = true
+		}
+	}
+	return strings.Join(result, ","), len(result) > 0 && len(result) <= 64
+}
+func (a *app) sales(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u User) {
+	if !approved(w, tx, u) {
+		return
+	}
+	if r.Method == "GET" {
+		out := struct {
+			Defaults, Accounts []sale
+			Configured         bool
+		}{[]sale{}, []sale{}, os.Getenv("NEW_API_ACCESS_TOKEN") != "" && os.Getenv("NEW_API_USER_ID") != "" && os.Getenv("NEW_API_URL") != ""}
+		rows, err := tx.Query("SELECT provider,models,enabled,ratio FROM sale_defaults WHERE owner_id=$1 ORDER BY provider", u.ID)
+		if err != nil {
+			internal(w, err)
+			return
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var v sale
+			if err = rows.Scan(&v.Provider, &v.Models, &v.Enabled, &v.Ratio); err != nil {
+				internal(w, err)
+				return
+			}
+			out.Defaults = append(out.Defaults, v)
+		}
+		if err = rows.Err(); err != nil {
+			internal(w, err)
+			return
+		}
+		rows, err = tx.Query(`SELECT r.id,r.name,r.provider,coalesce(s.enabled,false),coalesce(s.models,array_to_string(r.models,','),''),coalesce(s.ratio,1),coalesce(s.applied,0),coalesce(s.phase,'idle'),coalesce(s.issue,''),coalesce(r.channel_id,0),r.health,r.pool_enabled,r.status='active',coalesce(p.eligible,false) AND coalesce(s.enabled AND s.phase='synced' AND s.applied=s.ratio,false)
+ FROM supplier_resources r LEFT JOIN sale_listings s ON s.resource_id=r.id LEFT JOIN pool p ON p.id=r.id
+ WHERE r.owner_id=$1 AND r.status<>'cancelled' AND (r.stage='ready' OR s.resource_id IS NOT NULL) ORDER BY r.id DESC`, u.ID)
+		if err != nil {
+			internal(w, err)
+			return
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var v sale
+			if err = rows.Scan(&v.ID, &v.Name, &v.Provider, &v.Enabled, &v.Models, &v.Ratio, &v.Applied, &v.Phase, &v.Issue, &v.Channel, &v.Health, &v.Approved, &v.Active, &v.Listed); err != nil {
+				internal(w, err)
+				return
+			}
+			out.Accounts = append(out.Accounts, v)
+		}
+		if err = rows.Err(); err != nil {
+			internal(w, err)
+			return
+		}
+		respond(w, out)
+		return
+	}
+	var v sale
+	if !decode(w, r, &v) {
+		return
+	}
+	models, ok := saleModels(v.Models)
+	if !ok || v.Ratio < 0.01 || v.Ratio > 100 {
+		fail(w, 400, "请输入有效模型列表及 0.01 至 100 的价格倍率")
+		return
+	}
+	var err error
+	if v.ID == 0 {
+		if singleEndpoints[v.Provider] == "" && routesByChannel[v.Provider] == nil && v.Provider != "antigravity" {
+			fail(w, 400, "未知平台")
+			return
+		}
+		_, err = tx.Exec(`INSERT INTO sale_defaults(owner_id,provider,enabled,models,ratio) VALUES($1,$2,$3,$4,$5) ON CONFLICT(owner_id,provider) DO UPDATE SET enabled=excluded.enabled,models=excluded.models,ratio=excluded.ratio`, u.ID, v.Provider, v.Enabled, models, v.Ratio)
+	} else {
+		var old string
+		var existing bool
+		err = tx.QueryRow(`SELECT coalesce(s.models,array_to_string(r.models,','),''),r.channel_id IS NOT NULL FROM supplier_resources r LEFT JOIN sale_listings s ON s.resource_id=r.id WHERE r.owner_id=$1 AND r.id=$2 AND r.stage='ready' AND r.status IN ('active','paused') FOR UPDATE OF r`, u.ID, v.ID).Scan(&old, &existing)
+		if err == sql.ErrNoRows {
+			fail(w, 409, "账号尚未就绪或无权修改")
+			return
+		}
+		if existing && old != "" && models != old {
+			fail(w, 409, "渠道已绑定，请保留原模型列表")
+			return
+		}
+		if err == nil {
+			if _, err = tx.Exec("UPDATE supplier_resources SET checked_at=NULL,health='等待托售同步' WHERE id=$1", v.ID); err != nil {
+				internal(w, err)
+				return
+			}
+			_, err = tx.Exec(`INSERT INTO sale_listings(resource_id,owner_id,enabled,models,ratio) VALUES($1,$2,$3,$4,$5) ON CONFLICT(resource_id) DO UPDATE SET enabled=excluded.enabled,models=excluded.models,ratio=excluded.ratio,phase='queued',issue='',updated_at=now()`, v.ID, u.ID, v.Enabled, models, v.Ratio)
+		}
+	}
+	if err == nil {
+		err = audit(tx, u.ID, "保存托售配置", fmt.Sprintf("%d/%s", v.ID, v.Provider))
+	}
+	if err == nil {
+		err = tx.Commit()
+	}
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	w.WriteHeader(204)
+}
+
+func (a *app) saleWorker(ctx context.Context) {
+	for ctx.Err() == nil {
+		var id int64
+		err := a.db.QueryRowContext(ctx, `SELECT s.resource_id FROM sale_listings s JOIN supplier_resources r ON r.id=s.resource_id WHERE s.phase='queued' AND r.stage='ready' AND r.status IN ('active','paused') ORDER BY s.updated_at LIMIT 1`).Scan(&id)
+		if err != nil {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(3 * time.Second):
+			}
+			continue
+		}
+		a.syncSale(id)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Second):
+		}
+	}
+}
+func (a *app) syncSale(id int64) {
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	tx, e := a.db.BeginTx(ctx, nil)
+	if e != nil {
+		return
+	}
+	defer tx.Rollback()
+	if _, e = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(-$1::bigint)", id); e != nil {
+		return
+	}
+	var v sale
+	var owner, account, group int64
+	var allowed bool
+	e = tx.QueryRowContext(ctx, `SELECT r.owner_id,r.provider,r.upstream_id,r.group_id,coalesce(r.channel_id,0),s.enabled,s.models,s.ratio,u.enabled AND sp.status='approved' FROM supplier_resources r JOIN sale_listings s ON s.resource_id=r.id JOIN suppliers sp ON sp.user_id=r.owner_id JOIN users u ON u.id=r.owner_id WHERE r.id=$1 AND r.stage='ready' AND r.status IN ('paused','active') AND s.phase='queued' FOR UPDATE OF r,s`, id).Scan(&owner, &v.Provider, &account, &group, &v.Channel, &v.Enabled, &v.Models, &v.Ratio, &allowed)
+	if e != nil {
+		return
+	}
+	finish := func(phase, issue string) bool {
+		if _, err := tx.ExecContext(ctx, "UPDATE sale_listings SET phase=$2,issue=$3,updated_at=now() WHERE resource_id=$1", id, phase, issue); err == nil {
+			return tx.Commit() == nil
+		}
+		return false
+	}
+	if v.Channel == 0 && v.Enabled && !allowed {
+		finish("error", "供应商或用户已停用")
+		return
+	}
+	if v.Enabled && v.Channel == 0 {
+		prices, err := readRatios(ctx)
+		if err == nil && prices[saleGroup(owner, id)] != nil {
+			finish("error", "New API 已存在同名定价分组，请管理员核对")
+			return
+		}
+		if err != nil {
+			finish("error", err.Error())
+			return
+		}
+	}
+	if v.Channel == 0 {
+		if !v.Enabled {
+			finish("synced", "")
+			return
+		}
+		if _, e = tx.ExecContext(ctx, "UPDATE supplier_resources SET stage='group',status='checking',automatic=true,group_id=0 WHERE id=$1", id); e != nil {
+			return
+		}
+		if !finish("provisioning", "") {
+			return
+		}
+		if e = a.bindSale(ctx, id, owner, account, v.Provider, v.Models); e != nil {
+			a.db.Exec("UPDATE sale_listings SET phase='review',issue=$2 WHERE resource_id=$1", id, e.Error())
+			return
+		}
+		return
+	}
+
+	path := fmt.Sprintf("channel/%d", v.Channel)
+	node := node{Owner: owner, ID: id, Channel: v.Channel, Account: account, Group: group, Provider: v.Provider}
+	if !node.channel(ctx, "/api/"+path) {
+		finish("error", "渠道映射校验失败")
+		return
+	}
+	if node.Status == 1 && (!poolAPI(ctx, false, "/api/"+path+"/status", 2, nil) || !node.channel(ctx, "/api/"+path) || node.Status != 2) {
+		finish("error", "渠道下架失败，请立即核对")
+		return
+	}
+	if node.Status != 2 && node.Status != 3 {
+		finish("error", "渠道状态异常")
+		return
+	}
+	if _, e = tx.ExecContext(ctx, "UPDATE supplier_resources SET status='paused',channel_status=2,checked_at=NULL WHERE id=$1", id); e != nil {
+		return
+	}
+	if !v.Enabled || !allowed {
+		if e = sub2apiRequest(ctx, "PUT", fmt.Sprintf("accounts/%d", account), map[string]string{"status": "inactive"}); e != nil {
+			finish("error", "渠道已下架，暂停账号失败")
+			return
+		}
+		if !allowed && v.Enabled {
+			finish("error", "供应商或用户已停用")
+			return
+		}
+		finish("synced", "")
+		return
+	}
+	if strings.Join(node.Models, ",") != v.Models {
+		finish("error", "模型与已创建渠道不一致，请恢复原模型")
+		return
+	}
+	if e = setSalePrice(ctx, tx, owner, id, v.Ratio); e != nil {
+		finish("error", e.Error())
+		return
+	}
+	if e = sub2apiRequest(ctx, "PUT", fmt.Sprintf("accounts/%d", account), map[string]string{"status": "active"}); e != nil {
+		finish("error", "Sub2API 账号启用失败")
+		return
+	}
+	if _, e = tx.ExecContext(ctx, "UPDATE sale_listings SET applied=ratio WHERE resource_id=$1", id); e != nil {
+		return
+	}
+	if node.Status != 2 && node.Status != 3 {
+		finish("error", "渠道状态异常")
+		return
+	}
+	if _, e = tx.ExecContext(ctx, "UPDATE supplier_resources SET status='active' WHERE id=$1", id); e != nil {
+		return
+	}
+	if finish("synced", "") {
+		_ = a.checkNode(id)
+	}
+}
+func (a *app) bindSale(ctx context.Context, id, owner, account int64, p, models string) error {
+	name := fmt.Sprintf("tokenshop-%d-%d", owner, id)
+	g, e := oauthCall(ctx, "groups", map[string]any{"name": name, "platform": p, "is_exclusive": true, "subscription_type": "standard", "rate_multiplier": 1})
+	if e != nil || g.Data.ID <= 0 || g.Data.Platform != p || !g.Data.Exclusive {
+		return errors.New("Sub2API 专属分组创建失败")
+	}
+	if _, e = a.db.Exec("UPDATE supplier_resources SET group_id=$1, stage='account' WHERE id=$2", g.Data.ID, id); e != nil {
+		return unavailable
+	}
+	if e = sub2apiRequest(ctx, "PUT", fmt.Sprintf("accounts/%d", account), map[string]any{"group_ids": []int64{g.Data.ID}, "status": "inactive"}); e != nil {
+		return errors.New("Sub2API 账号绑定失败")
+	}
+	stage := func(step string) error {
+		_, err := a.db.Exec("UPDATE supplier_resources SET stage=$1 WHERE id=$2", step, id)
+		return err
+	}
+	if e = a.createRoute(ctx, id, owner, g.Data.ID, p, name, models, stage); e != nil {
+		return errors.New("专属密钥或渠道创建失败，请管理员核对进度")
+	}
+	_, e = a.db.Exec("UPDATE sale_listings SET phase='queued' WHERE resource_id=$1", id)
+	if e != nil {
+		return unavailable
+	}
+	return nil
+}

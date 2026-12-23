@@ -1,7 +1,8 @@
 import {OpenAIOptions,defaults} from "./openai-settings";
+import {Sales} from "./sales";
 import {ModelRules} from "./model-rules";
 import { useState, useEffect, useRef } from "react";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Plus,
   ArrowLeft,
@@ -348,6 +349,7 @@ export function AddSource({ onChanged, providers, routes={},ollamaModels=[] }: {
 }
 export function SupplierCenter({ id, name }: { id: number; name: string }) {
   const [notice, setNotice] = useState("");
+  const cache=useQueryClient();
   const q = useQuery({
     queryKey: ["center", id],
     queryFn: () => api<Center>("center"),
@@ -399,10 +401,11 @@ export function SupplierCenter({ id, name }: { id: number; name: string }) {
         </Button>
       </header>
       <Earnings data={data} />
+      <Sales owner={id} platforms={platformOptions}/>
       <Card className="min-w-0 gap-4">
         <CardHeader className="flex flex-wrap items-center justify-between gap-3">
           <CardTitle>算力账号 · {data.Accounts.length}</CardTitle>
-          <AddSource onChanged={()=>void q.refetch()} ollamaModels={data.OllamaModels} routes={data.Routes} providers={data.Providers ?? { openai: data.Enabled }} />
+          <AddSource onChanged={()=>{void q.refetch();void cache.invalidateQueries({queryKey:["sales",id]})}} ollamaModels={data.OllamaModels} routes={data.Routes} providers={data.Providers ?? { openai: data.Enabled }} />
         </CardHeader>
         <CardContent className="grid min-w-0 gap-3">
           <CardDescription>

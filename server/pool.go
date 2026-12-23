@@ -135,9 +135,10 @@ func (v *node) channel(ctx context.Context, path string) bool {
 		Name, Group, Models string
 		Base                string `json:"base_url"`
 	}
-	if !poolAPI(ctx, false, path, 0, &c) || c.ID != v.Channel || c.Type != providers[v.Provider].Channel || c.Name != fmt.Sprintf("tokenshop-%d-%d", v.Owner, v.ID) || c.Group != fmt.Sprintf("ts_%d_%d", v.Owner, v.ID) || strings.TrimRight(c.Base, "/") != strings.TrimRight(os.Getenv("SUB2API_URL"), "/") {
+	if !poolAPI(ctx, false, path, 0, &c) || c.ID != v.Channel || c.Type != channelType(v.Provider) || c.Name != fmt.Sprintf("tokenshop-%d-%d", v.Owner, v.ID) || c.Group != fmt.Sprintf("ts_%d_%d", v.Owner, v.ID) || strings.TrimRight(c.Base, "/") != strings.TrimRight(os.Getenv("SUB2API_URL"), "/") {
 		return false
 	}
+	v.Models = pq.StringArray{}
 	v.Status = c.Status
 	for _, m := range strings.Split(c.Models, ",") {
 		if m = strings.TrimSpace(m); m != "" {
@@ -197,7 +198,19 @@ func (a *app) checkNode(id int64) error {
 	} else if e != nil {
 		return e
 	}
+	var permitted bool
+	if e = tx.QueryRowContext(ctx, "SELECT NOT EXISTS(SELECT 1 FROM sale_listings WHERE resource_id=$1 AND (NOT enabled OR phase<>'synced' OR applied IS DISTINCT FROM ratio))", id).Scan(&permitted); e != nil {
+		return e
+	}
+	enabled := v.Enabled
+	if !permitted {
+		v.Enabled = false
+	}
 	v.sync(ctx)
+	v.Enabled = enabled
+	if !permitted {
+		v.Health = "托售未开启或待同步"
+	}
 	_, e = tx.Exec(`UPDATE supplier_resources SET health=$1,checked_at=now(),channel_status=$2,models=$3 WHERE id=$4 AND pool_enabled=$5 AND (status='active')=$6 AND (SELECT approved FROM pool WHERE id=$4)=$7`, v.Health, v.Status, v.Models, id, v.Enabled, v.Active, v.Approved)
 	if e != nil {
 		return e
