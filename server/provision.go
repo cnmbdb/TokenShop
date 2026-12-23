@@ -311,7 +311,11 @@ func (a *app) createRoute(ctx context.Context, id, owner, group int64, p, name, 
 		}
 		email := name + "-" + nonce()[:8] + "@example.invalid"
 		pass := nonce()
-		user, e := oauthCall(ctx, "users", map[string]any{"email": email, "password": pass, "allowed_groups": []int64{group}, "restrict_public_groups": true, "concurrency": 1, "role": "user"})
+		balance, err := strconv.ParseFloat(os.Getenv("TS_SERVICE_INITIAL_BALANCE"), 64)
+		if err != nil || !(balance > 0 && balance <= 1000000) {
+			balance = 0
+		}
+		user, e := oauthCall(ctx, "users", map[string]any{"balance": balance, "email": email, "password": pass, "allowed_groups": []int64{group}, "restrict_public_groups": true, "concurrency": 1, "role": "user"})
 		if e != nil || user.Data.ID <= 0 {
 			return unavailable
 		}

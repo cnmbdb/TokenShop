@@ -23,6 +23,7 @@ func TestLocalSale(t *testing.T) {
 	t.Setenv("NEW_API_USER_ID", "1")
 	t.Setenv("SUB2API_OAUTH_GROUP_ID", "2")
 	t.Setenv("TS_AUTO_PROVISION", "false")
+	t.Setenv("TS_SERVICE_INITIAL_BALANCE", "0")
 	db, err := sql.Open("postgres", os.Getenv("TEST_DATABASE_URL"))
 	if err != nil {
 		t.Fatal(err)
@@ -117,10 +118,47 @@ func TestLocalSale(t *testing.T) {
 		t.Fatal("price not applied")
 	}
 	call("pool", fmt.Sprintf(`{"ID":%d,"Enabled":true}`, id))
+	if v := read(); v.Listed || v.Health != "Sub2API 服务用户余额不足" {
+		t.Fatal("zero balance was not gated", v)
+	}
+	var service int64
+	if err = db.QueryRow("SELECT service_user_id FROM supplier_resources WHERE id=$1", id).Scan(&service); err != nil {
+		t.Fatal(err)
+	}
+	if err = sub2apiRequest(ctx, "POST", fmt.Sprintf("users/%d/balance", service), map[string]any{"balance": 0.01, "operation": "set", "notes": "disposable QA account"}); err != nil {
+		t.Fatal("QA service balance setup", err)
+	}
+	if err = a.checkNode(id); err != nil {
+		t.Fatal(err)
+	}
 	t.Log(read())
 	if !read().Listed {
 		t.Fatal("listing not available")
 	}
+	// Simulate an administrator changing this test group's price outside TokenShop.
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err = setSalePrice(ctx, tx, 1, id, 1.5); err != nil {
+		t.Fatal(err)
+	}
+	if err = tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err = a.checkNode(id); err != nil {
+		t.Fatal(err)
+	}
+	v := read()
+	if v.Listed || !strings.Contains(v.Health, "倍率不一致") {
+		t.Fatal("price drift was not gated", v)
+	}
+	var remote struct{ Status int }
+	if !poolAPI(ctx, false, fmt.Sprintf("/api/channel/%d", v.Channel), 0, &remote) || remote.Status != 2 {
+		t.Fatal("price drift left channel active")
+	}
+	t.Log("zero-balance and external pricing gates verified")
 	for _, flag := range []bool{true, false} {
 		call("sales", fmt.Sprintf(`{"ID":%d,"Models":"gpt-4o","Enabled":%t,"Ratio":0.85}`, id, flag))
 		awaitSync(flag)

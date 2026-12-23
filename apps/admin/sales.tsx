@@ -15,6 +15,7 @@ function state(v:Listing){
  if(!v.Enabled)return "未托售";
  if(v.Listed)return "已上架";
  if(!v.Active)return "账号已暂停";
+ if(v.Health&&v.Health!=="正常"&&v.Health!=="待检查")return v.Health;
  if(!v.Approved)return "等待平台准入";
  return v.Health==="正常"?"等待渠道同步":v.Health;
 }
@@ -71,9 +72,11 @@ export function Sales({owner,platforms}:{owner:number;platforms:readonly Platfor
              <div className="min-w-0"><strong className="break-all text-sm">{v.Name}</strong><p className="text-xs text-muted-foreground">{title(v.Provider)} · {v.Channel?"New API #"+v.Channel:"尚未分配渠道"}</p></div>
              <Badge tone={v.Listed?"success":v.Issue?"danger":"neutral"}>{state(v)}</Badge>
            </div>
-           <div className="flex flex-wrap items-center justify-between gap-2 text-sm"><span className="break-all">{v.Models||"未设置模型"} · {v.Applied?"已同步 "+v.Applied+"×":"未同步价格"}</span>
+           <div className="flex flex-wrap items-center justify-between gap-2 text-sm"><span className="break-all">{v.Models||"未设置模型"} · {v.Applied?"上次同步 "+v.Applied+"×":"未同步价格"}</span>
              <Button size="sm" variant="outline" disabled={["provisioning","review","queued"].includes(v.Phase)} onClick={()=>edit(editing===v.ID?0:v.ID)}>{editing===v.ID?"收起":"配置托售"}</Button>
            </div>
+           {v.Health.includes("余额不足")&&v.Enabled&&<Notice title="托售暂未上架">请联系管理员检查该渠道关联的 Sub2API 服务用户余额，恢复后系统会自动复查。</Notice>}
+           {v.Health.includes("倍率不一致")&&v.Enabled&&<Notice title="价格发生变化">系统已暂停托售。请在配置托售中确认倍率，保存后重新同步。</Notice>}
            {v.Issue&&<Notice error title="同步未完成">{v.Issue}</Notice>}
            {editing===v.ID&&<Editor value={v} locked={!!v.Channel} refresh={()=>{edit(0);void q.refetch()}}/>}
          </section>)}

@@ -147,7 +147,50 @@ func (v *node) channel(ctx context.Context, path string) bool {
 	}
 	return true
 }
-func (v *node) sync(ctx context.Context) {
+
+type saleRequirements struct {
+	Service   int64
+	Ratio     float64
+	Models    string
+	Permitted bool
+}
+
+func (v node) saleHealth(ctx context.Context, s saleRequirements) string {
+	if !s.Permitted {
+		return "托售未开启或待同步"
+	}
+	if strings.Join(v.Models, ",") != s.Models {
+		return "渠道模型与托售设置不符"
+	}
+	var user struct {
+		ID         int64
+		Status     string
+		Balance    float64
+		Groups     []int64 `json:"allowed_groups"`
+		Restricted bool    `json:"restrict_public_groups"`
+	}
+	check, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if !poolAPI(check, true, fmt.Sprintf("/api/v1/admin/users/%d", s.Service), 0, &user) || user.ID != s.Service {
+		return "服务用户核验失败"
+	}
+	if user.Status != "active" || !user.Restricted || len(user.Groups) != 1 || user.Groups[0] != v.Group {
+		return "服务用户状态或分组异常"
+	}
+	if user.Balance <= 0 {
+		return "Sub2API 服务用户余额不足"
+	}
+	prices, err := readRatios(check)
+	if err != nil {
+		return "New API 定价核验失败"
+	}
+	var actual float64
+	if json.Unmarshal(prices[saleGroup(v.Owner, v.ID)], &actual) != nil || actual != s.Ratio {
+		return "渠道倍率不一致，请重新同步价格"
+	}
+	return "正常"
+}
+func (v *node) sync(ctx context.Context, s *saleRequirements) {
 	path := fmt.Sprintf("/api/channel/%d", v.Channel)
 	v.Status = 0
 	v.Models = pq.StringArray{}
@@ -158,6 +201,9 @@ func (v *node) sync(ctx context.Context) {
 	v.Health = v.accountHealth(ctx)
 	if len(v.Models) == 0 {
 		v.Health = "未配置模型"
+	}
+	if s != nil && v.Health == "正常" {
+		v.Health = v.saleHealth(ctx, *s)
 	}
 	want := 2
 	if v.Enabled && v.Active && v.Approved && v.Health == "正常" {
@@ -181,7 +227,7 @@ func (v *node) sync(ctx context.Context) {
 	}
 }
 func (a *app) checkNode(id int64) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 14*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 22*time.Second)
 	defer cancel()
 	tx, e := a.db.BeginTx(ctx, nil)
 	if e != nil {
@@ -198,19 +244,15 @@ func (a *app) checkNode(id int64) error {
 	} else if e != nil {
 		return e
 	}
-	var permitted bool
-	if e = tx.QueryRowContext(ctx, "SELECT NOT EXISTS(SELECT 1 FROM sale_listings WHERE resource_id=$1 AND (NOT enabled OR phase<>'synced' OR applied IS DISTINCT FROM ratio))", id).Scan(&permitted); e != nil {
+	var saleCheck saleRequirements
+	var requirements *saleRequirements
+	e = tx.QueryRowContext(ctx, `SELECT coalesce(r.service_user_id,0),s.ratio,s.models,s.enabled AND s.phase='synced' AND s.applied IS NOT DISTINCT FROM s.ratio FROM sale_listings s JOIN supplier_resources r ON r.id=s.resource_id WHERE s.resource_id=$1`, id).Scan(&saleCheck.Service, &saleCheck.Ratio, &saleCheck.Models, &saleCheck.Permitted)
+	if e == nil {
+		requirements = &saleCheck
+	} else if e != sql.ErrNoRows {
 		return e
 	}
-	enabled := v.Enabled
-	if !permitted {
-		v.Enabled = false
-	}
-	v.sync(ctx)
-	v.Enabled = enabled
-	if !permitted {
-		v.Health = "托售未开启或待同步"
-	}
+	v.sync(ctx, requirements)
 	_, e = tx.Exec(`UPDATE supplier_resources SET health=$1,checked_at=now(),channel_status=$2,models=$3 WHERE id=$4 AND pool_enabled=$5 AND (status='active')=$6 AND (SELECT approved FROM pool WHERE id=$4)=$7`, v.Health, v.Status, v.Models, id, v.Enabled, v.Active, v.Approved)
 	if e != nil {
 		return e
