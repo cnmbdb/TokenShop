@@ -155,6 +155,16 @@ func TestLocalSale(t *testing.T) {
 		t.Fatal("listing not available")
 	}
 	checkBuyer(1.25)
+	if os.Getenv("TS_RELAY_QA") == "1" {
+		var upstream int64
+		if err := db.QueryRow("SELECT upstream_id FROM supplier_resources WHERE id=$1", id).Scan(&upstream); err != nil {
+			t.Fatal(err)
+		}
+		if err := sub2apiRequest(ctx, "PUT", fmt.Sprintf("accounts/%d", upstream), map[string]any{"credentials": map[string]string{"api_key": "dummy-test-only", "base_url": "http://ts-qa-model:8080"}}); err != nil {
+			t.Fatal("configure QA model", err)
+		}
+		checkRelay(t, ctx, saleGroup(1, id), read().Channel, 1.25)
+	}
 	resource := fmt.Sprintf(`{"ID":%d}`, id)
 	call("center/pause", resource)
 	checkBuyer(0)
@@ -193,6 +203,9 @@ func TestLocalSale(t *testing.T) {
 		awaitSync(flag)
 		if flag {
 			checkBuyer(0.85)
+			if os.Getenv("TS_RELAY_QA") == "1" {
+				checkRelay(t, ctx, saleGroup(1, id), read().Channel, 0.85)
+			}
 		} else {
 			checkBuyer(0)
 		}
@@ -212,4 +225,92 @@ func TestLocalSale(t *testing.T) {
 		t.Fatal("deleted account channel still active")
 	}
 	t.Log("pause, resume and deletion verified")
+}
+
+func checkRelay(t *testing.T, ctx context.Context, group string, channel int64, ratio float64) {
+	t.Helper()
+	name := "qa-" + nonce()[:12]
+	if e := newAPIRequest(ctx, "POST", "token/", map[string]any{"name": name, "group": group, "unlimited_quota": true, "expired_time": time.Now().Add(time.Minute * 5).Unix()}, nil); e != nil {
+		t.Fatal("create test token", e)
+	}
+	var list struct {
+		Items []struct {
+			ID          int64
+			Name, Group string
+		}
+	}
+	if e := newAPIRequest(ctx, "GET", "token/?p=1&page_size=20", nil, &list); e != nil {
+		t.Fatal("list tokens", e)
+	}
+	var id int64
+	for _, item := range list.Items {
+		if item.Name == name && item.Group == group {
+			id = item.ID
+		}
+	}
+	if id <= 0 {
+		t.Fatal("missing buyer token")
+	}
+	path := fmt.Sprintf("token/%d", id)
+	defer func() {
+		if e := newAPIRequest(ctx, "DELETE", path, nil, nil); e != nil {
+			t.Error("token cleanup", e)
+		}
+	}()
+	var token struct{ Key string }
+	if e := newAPIRequest(ctx, "POST", path+"/key", map[string]string{}, &token); e != nil || token.Key == "" {
+		t.Fatal("token key", e)
+	}
+	req, _ := http.NewRequestWithContext(ctx, "POST", "http://ts-sale-qa:3000/v1/chat/completions", strings.NewReader(`{"model":"gpt-4o","messages":[{"role":"user","content":"sample"}]}`))
+	req.Header.Set("Authorization", "Bearer sk-"+token.Key)
+	req.Header.Set("Content-Type", "application/json")
+	resp, e := (&http.Client{Timeout: 20 * time.Second}).Do(req)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer resp.Body.Close()
+	var out struct {
+		Choices []struct{ Message struct{ Content string } }
+		Error   struct {
+			Code any
+			Type string
+		}
+	}
+	if json.NewDecoder(resp.Body).Decode(&out) != nil || len(out.Choices) != 1 || out.Choices[0].Message.Content != "test-result" {
+		t.Fatal("relay failed", resp.StatusCode, out.Error)
+	}
+	for i := 0; i < 15; i++ {
+		var logs struct {
+			Items []struct {
+				Channel int64
+				Quota   int
+				Token   string `json:"token_name"`
+				Other   string
+			}
+		}
+		if e := newAPIRequest(ctx, "GET", "log/?p=1&page_size=10", nil, &logs); e != nil {
+			t.Fatal(e)
+		}
+		for _, row := range logs.Items {
+			if row.Token != name || row.Channel != channel {
+				continue
+			}
+			var details struct {
+				Ratio float64 `json:"group_ratio"`
+			}
+			if json.Unmarshal([]byte(row.Other), &details) != nil || details.Ratio != ratio || row.Quota <= 0 {
+				t.Fatal("billing mismatch", details.Ratio, row.Quota)
+			}
+			// The disposable image ships with gpt-4o at 1.25 units per
+			// input token and 5 units per output token, rounded half up.
+			expected := int((1000*1.25+100*5)*ratio + 0.5)
+			if row.Quota != expected {
+				t.Fatalf("group %.2f charged %d, expected %d", ratio, row.Quota, expected)
+			}
+			t.Log("verified relay and billing", channel, ratio, row.Quota)
+			return
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+	t.Fatal("no matching charge")
 }

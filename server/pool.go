@@ -227,6 +227,9 @@ func (v *node) sync(ctx context.Context, s *saleRequirements) {
 	}
 }
 func (a *app) checkNode(id int64) error {
+	return a.reconcileNode(id, true)
+}
+func (a *app) reconcileNode(id int64, wait bool) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 22*time.Second)
 	defer cancel()
 	tx, e := a.db.BeginTx(ctx, nil)
@@ -234,9 +237,16 @@ func (a *app) checkNode(id int64) error {
 		return e
 	}
 	defer tx.Rollback()
-	var locked bool
-	if e = tx.QueryRow("SELECT pg_try_advisory_xact_lock(-$1::bigint)", id).Scan(&locked); e != nil || !locked {
-		return e
+	// A user change must see the new state even when an older check is in flight.
+	if wait {
+		if _, e = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(-$1::bigint)", id); e != nil {
+			return e
+		}
+	} else {
+		var locked bool
+		if e = tx.QueryRowContext(ctx, "SELECT pg_try_advisory_xact_lock(-$1::bigint)", id).Scan(&locked); e != nil || !locked {
+			return e
+		}
 	}
 	var v node
 	if e = v.scan(tx.QueryRow(poolFields+" WHERE id=$1", id)); e == sql.ErrNoRows {
@@ -293,7 +303,7 @@ func (a *app) monitor() {
 			workers <- struct{}{}
 			go func(n int64) {
 				defer func() { <-workers }()
-				if a.checkNode(n) != nil {
+				if a.reconcileNode(n, false) != nil {
 					log.Printf("resource %d check failed", n)
 				}
 			}(id)
