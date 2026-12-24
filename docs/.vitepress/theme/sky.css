@@ -36,3 +36,33 @@
     --vp-home-hero-name-color: CanvasText;
   }
 }
+
+.VPHero .main {
+  text-align: center;
+}
+
+.VPHero .heading {
+  align-items: center;
+}
+
+.VPHero .heading::before {
+  content: '';
+  width: 72px;
+  height: 72px;
+  margin-bottom: 12px;
+  background: url('../../../apps/admin/assets/tokenshop-telegram-duck.gif') center / contain no-repeat;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .VPHero .heading::before {
+    background-image: url('../../../apps/admin/assets/tokenshop-telegram-duck.webp');
+  }
+}
+
+.VPHero .main .tagline {
+  margin-inline: auto;
+}
+
+.VPHero .main .actions {
+  justify-content: center;
+}

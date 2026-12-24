@@ -2,7 +2,7 @@ name: Publish TokenShop docs
 on:
   push:
     branches: [vitpress]
-    paths: ['docs/**', '.github/workflows/docs.yml']
+    paths: ['docs/**', 'apps/admin/assets/tokenshop-telegram-duck.*', '.github/workflows/docs.yml']
 permissions:
   contents: read
 concurrency:
