@@ -1,8 +1,25 @@
 # TokenShop
 
-AI 算力供应、会员调用与收益对账平台。Sub2API 与 New API 使用独立官方镜像。
+TokenShop 是 AI 账号额度托售系统。供应商绑定账号并选择托售模型，管理员审核资源，买家通过 New API 调用模型。
 
-main 保存稳定版本，dev 用于日常开发。
+[在线文档](https://cnmbdb.github.io/TokenShop/) · [系统架构](https://cnmbdb.github.io/TokenShop/architecture.html) · [管理员](https://cnmbdb.github.io/TokenShop/admin.html) · [供应商](https://cnmbdb.github.io/TokenShop/supplier.html) · [买家](https://cnmbdb.github.io/TokenShop/buyer.html)
+
+## 三套系统如何配合
+
+| 系统 | 手动模式 | 自动 CL 模式 |
+| --- | --- | --- |
+| TokenShop 账号额度托售 | 管理员审核供应商、控制资源准入 | 按供应商托售配置协调账号、密钥、渠道和价格同步 |
+| Sub2API 反向代理 | 管理员添加自有账号，生成密钥供 New API 或直连客户使用 | 接收托管账号，为专属分组生成受限密钥 |
+| New API 中转站 | 管理员添加第三方上游密钥，设置渠道和模型 | 接收独立渠道和分组倍率，上架后供买家持个人令牌调用 |
+
+自动 CL 是完整业务流程的说明。当前分支以稳定版 7a57905 为基线，支持独立渠道联调与健康准入。自动托售规则、价格同步和买家分组联动仍在开发，尚未接入真实分润结算。
+
+## 项目结构与文档维护
+
+- `apps/admin/` 提供管理和供应商界面，`server/` 提供 Go 服务与数据库迁移。
+- `deploy/` 管理单机部署，Sub2API 与 New API 使用各自官方镜像。
+- `main` 保存稳定版本，`dev` 用于开发，`vitpress` 维护独立的 VitePress 文档。
+- 在 `vitpress` 分支执行 `cd docs && npm ci && npm run dev` 预览，运行 `npm run build` 检查。推送 docs 目录变更后由 GitHub Actions 发布到 Pages。
 
 ## 一组 Docker 容器启动完整项目
 
