@@ -513,12 +513,22 @@ func (a *app) resources(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u Us
 		}
 		var upstreamID int64
 		var e error
+		// Use the same per-resource lock as the monitor and pricing worker.
+		// Otherwise a concurrent health check can republish a deleted group.
+		if in.ID <= 0 {
+			fail(w, 400, "无效账号编号")
+			return
+		}
+		if _, err := tx.ExecContext(r.Context(), "SELECT pg_advisory_xact_lock(-$1::bigint)", in.ID); err != nil {
+			internal(w, err)
+			return
+		}
 		query := "SELECT coalesce(upstream_id,0) FROM supplier_resources WHERE owner_id=$1 AND id=$2 AND status=$3"
 		args := []any{u.ID, in.ID, pair[0]}
 		if action == "delete" {
 			query, args = "SELECT coalesce(upstream_id,0) FROM supplier_resources WHERE owner_id=$1 AND id=$2 AND status IN ('active','paused')", []any{u.ID, in.ID}
 		}
-		if e = tx.QueryRow(query, args...).Scan(&upstreamID); e != nil {
+		if e = tx.QueryRow(query+" FOR UPDATE", args...).Scan(&upstreamID); e != nil {
 			if e == sql.ErrNoRows {
 				fail(w, 409, "账号状态已变化")
 				return
@@ -536,6 +546,15 @@ func (a *app) resources(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u Us
 				return
 			}
 			if ch > 0 {
+				var managed bool
+				if err := tx.QueryRow("SELECT EXISTS(SELECT FROM sale_listings WHERE resource_id=$1)", in.ID).Scan(&managed); err != nil {
+					internal(w, err)
+					return
+				}
+				if managed && saleVisibility(ctx, tx, u.ID, in.ID, provider, false) != nil {
+					fail(w, 502, "买家分组移除失败，暂未删除")
+					return
+				}
 				v := node{ID: in.ID, Owner: u.ID, Channel: ch, Provider: provider}
 				path := fmt.Sprintf("/api/channel/%d", ch)
 				if !v.channel(ctx, path) || v.Status == 1 && (!poolAPI(ctx, false, path+"/status", 2, nil) || !v.channel(ctx, path) || v.Status != 2) {

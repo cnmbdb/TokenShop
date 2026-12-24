@@ -226,6 +226,10 @@ func (a *app) syncSale(id int64) {
 		finish("error", "渠道下架失败，请立即核对")
 		return
 	}
+	if err := saleVisibility(ctx, tx, owner, id, v.Provider, false); err != nil {
+		finish("error", "未能移除买家分组，请检查 New API 权限")
+		return
+	}
 	if node.Status != 2 && node.Status != 3 {
 		finish("error", "渠道状态异常")
 		return
@@ -258,10 +262,6 @@ func (a *app) syncSale(id int64) {
 		return
 	}
 	if _, e = tx.ExecContext(ctx, "UPDATE sale_listings SET applied=ratio WHERE resource_id=$1", id); e != nil {
-		return
-	}
-	if node.Status != 2 && node.Status != 3 {
-		finish("error", "渠道状态异常")
 		return
 	}
 	if _, e = tx.ExecContext(ctx, "UPDATE supplier_resources SET status='active' WHERE id=$1", id); e != nil {

@@ -253,6 +253,19 @@ func (a *app) checkNode(id int64) error {
 		return e
 	}
 	v.sync(ctx, requirements)
+	if requirements != nil {
+		visible := v.Health == "正常" && v.Status == 1 && v.Approved && v.Active && v.Enabled
+		if err := saleVisibility(ctx, tx, v.Owner, v.ID, v.Provider, visible); err != nil {
+			if visible {
+				path := fmt.Sprintf("/api/channel/%d", v.Channel)
+				v.Status = 0
+				if poolAPI(ctx, false, path+"/status", 2, nil) {
+					v.channel(ctx, path)
+				}
+			}
+			v.Health = "买家分组同步失败"
+		}
+	}
 	_, e = tx.Exec(`UPDATE supplier_resources SET health=$1,checked_at=now(),channel_status=$2,models=$3 WHERE id=$4 AND pool_enabled=$5 AND (status='active')=$6 AND (SELECT approved FROM pool WHERE id=$4)=$7`, v.Health, v.Status, v.Models, id, v.Enabled, v.Active, v.Approved)
 	if e != nil {
 		return e

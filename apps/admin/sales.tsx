@@ -75,6 +75,7 @@ export function Sales({owner,platforms}:{owner:number;platforms:readonly Platfor
            <div className="flex flex-wrap items-center justify-between gap-2 text-sm"><span className="break-all">{v.Models||"未设置模型"} · {v.Applied?"上次同步 "+v.Applied+"×":"未同步价格"}</span>
              <Button size="sm" variant="outline" disabled={["provisioning","review","queued"].includes(v.Phase)} onClick={()=>edit(editing===v.ID?0:v.ID)}>{editing===v.ID?"收起":"配置托售"}</Button>
            </div>
+           {v.Listed&&<p className="break-all rounded-lg bg-muted px-3 py-2 text-xs">买家分组 <code className="select-all font-medium">ts_{owner}_{v.ID}</code> · 在 New API 创建令牌时选择此分组</p>}
            {v.Health.includes("余额不足")&&v.Enabled&&<Notice title="托售暂未上架">请联系管理员检查该渠道关联的 Sub2API 服务用户余额，恢复后系统会自动复查。</Notice>}
            {v.Health.includes("倍率不一致")&&v.Enabled&&<Notice title="价格发生变化">系统已暂停托售。请在配置托售中确认倍率，保存后重新同步。</Notice>}
            {v.Issue&&<Notice error title="同步未完成">{v.Issue}</Notice>}

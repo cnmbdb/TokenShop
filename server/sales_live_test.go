@@ -68,14 +68,17 @@ func TestLocalSale(t *testing.T) {
 	call("sales", `{"Provider":"openai","Models":"gpt-4o","Enabled":true,"Ratio":1.25}`)
 	call("center/manual", fmt.Sprintf(`{"Name":"saleqa-%d","Provider":"openai","Credentials":{"api_key":"dummy-%d"}}`, id, id))
 	ctx := context.Background()
+	deleted := false
 	defer func() {
 		var account, group, user, channel int64
 		if db.QueryRow("select upstream_id,group_id,coalesce(service_user_id,0),coalesce(channel_id,0) from supplier_resources where id=$1", id).Scan(&account, &group, &user, &channel) != nil {
 			return
 		}
 		t.Log("QA identifiers", id, account, group, user, channel)
-		if err := sub2apiRequest(ctx, "DELETE", fmt.Sprintf("accounts/%d", account), nil); err != nil {
-			t.Error("cleanup account")
+		if !deleted {
+			if err := sub2apiRequest(ctx, "DELETE", fmt.Sprintf("accounts/%d", account), nil); err != nil {
+				t.Error("cleanup account")
+			}
 		}
 		if user > 0 {
 			if err := sub2apiRequest(ctx, "DELETE", fmt.Sprintf("users/%d", user), nil); err != nil {
@@ -113,7 +116,23 @@ func TestLocalSale(t *testing.T) {
 			time.Sleep(200 * time.Millisecond)
 		}
 	}
+	checkBuyer := func(expected float64) {
+		t.Helper()
+		var groups map[string]struct{ Ratio float64 }
+		if e := newAPIRequest(ctx, "GET", "user/self/groups", nil, &groups); e != nil {
+			t.Fatal(e)
+		}
+		if _, ok := groups["default"]; !ok {
+			t.Fatal("default group disappeared")
+		}
+		entry, found := groups[saleGroup(1, id)]
+		if found != (expected != 0) || entry.Ratio != expected {
+			t.Fatalf("buyer visibility=%v price=%v want=%v", found, entry.Ratio, expected)
+		}
+		t.Log("buyer price", expected)
+	}
 	awaitSync(false)
+	checkBuyer(0)
 	if read().Applied != 1.25 {
 		t.Fatal("price not applied")
 	}
@@ -135,6 +154,15 @@ func TestLocalSale(t *testing.T) {
 	if !read().Listed {
 		t.Fatal("listing not available")
 	}
+	checkBuyer(1.25)
+	resource := fmt.Sprintf(`{"ID":%d}`, id)
+	call("center/pause", resource)
+	checkBuyer(0)
+	if read().Listed {
+		t.Fatal("paused account still listed")
+	}
+	call("center/enable", resource)
+	checkBuyer(1.25)
 	// Simulate an administrator changing this test group's price outside TokenShop.
 	tx, err := db.Begin()
 	if err != nil {
@@ -158,14 +186,30 @@ func TestLocalSale(t *testing.T) {
 	if !poolAPI(ctx, false, fmt.Sprintf("/api/channel/%d", v.Channel), 0, &remote) || remote.Status != 2 {
 		t.Fatal("price drift left channel active")
 	}
+	checkBuyer(0)
 	t.Log("zero-balance and external pricing gates verified")
 	for _, flag := range []bool{true, false} {
 		call("sales", fmt.Sprintf(`{"ID":%d,"Models":"gpt-4o","Enabled":%t,"Ratio":0.85}`, id, flag))
 		awaitSync(flag)
+		if flag {
+			checkBuyer(0.85)
+		} else {
+			checkBuyer(0)
+		}
 		v := read()
 		t.Log(v)
 		if v.Applied != 0.85 || v.Listed != flag || v.Phase != "synced" {
 			t.Fatal("repricing or stop failed")
 		}
 	}
+	call("sales", fmt.Sprintf(`{"ID":%d,"Models":"gpt-4o","Enabled":true,"Ratio":0.85}`, id))
+	awaitSync(true)
+	checkBuyer(0.85)
+	call("center/delete", resource)
+	deleted = true
+	checkBuyer(0)
+	if !poolAPI(ctx, false, fmt.Sprintf("/api/channel/%d", v.Channel), 0, &remote) || remote.Status != 2 {
+		t.Fatal("deleted account channel still active")
+	}
+	t.Log("pause, resume and deletion verified")
 }

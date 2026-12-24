@@ -68,6 +68,9 @@ func saleGroup(owner, id int64) string { return fmt.Sprintf("ts_%d_%d", owner, i
 // New API stores the entire group price table in one option. Serialize changes
 // across TokenShop instances and preserve every unrelated group.
 func readRatios(ctx context.Context) (map[string]json.RawMessage, error) {
+	return readOptionMap(ctx, "GroupRatio")
+}
+func readOptionMap(ctx context.Context, key string) (map[string]json.RawMessage, error) {
 	var opts []struct {
 		Key   string
 		Value json.RawMessage
@@ -76,7 +79,7 @@ func readRatios(ctx context.Context) (map[string]json.RawMessage, error) {
 		return nil, e
 	}
 	for _, o := range opts {
-		if o.Key != "GroupRatio" {
+		if o.Key != key {
 			continue
 		}
 		var raw string
@@ -130,6 +133,56 @@ func setSalePrice(ctx context.Context, tx *sql.Tx, owner, id int64, ratio float6
 		var a, b float64
 		if json.Unmarshal(old, &a) != nil || json.Unmarshal(saved[key], &b) != nil || a != b {
 			return errNewPricing
+		}
+	}
+	return nil
+}
+
+// Publish only the dedicated group. Never expose supplier-provided names.
+func saleVisibility(ctx context.Context, tx *sql.Tx, owner, id int64, provider string, enabled bool) error {
+	if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(821574, 1)"); err != nil {
+		return err
+	}
+	const option = "UserUsableGroups"
+	groups, err := readOptionMap(ctx, option)
+	if err != nil {
+		return err
+	}
+	key := saleGroup(owner, id)
+	label := fmt.Sprintf("TokenShop · %s #%d", provider, id)
+	if raw, exists := groups[key]; exists {
+		var old string
+		if json.Unmarshal(raw, &old) != nil || old != label {
+			return errors.New("New API 分组名称冲突")
+		}
+		if enabled {
+			return nil
+		}
+		delete(groups, key)
+	} else {
+		if !enabled {
+			return nil
+		}
+		groups[key], _ = json.Marshal(label)
+	}
+	encoded, err := json.Marshal(groups)
+	if err != nil {
+		return err
+	}
+	if err = newAPIRequest(ctx, "PUT", "option/", map[string]string{"key": option, "value": string(encoded)}, nil); err != nil {
+		return err
+	}
+	saved, err := readOptionMap(ctx, option)
+	if err != nil {
+		return err
+	}
+	if _, exists := saved[key]; exists != enabled {
+		return unavailable
+	}
+	for k, raw := range groups {
+		var a, b string
+		if json.Unmarshal(raw, &a) != nil || json.Unmarshal(saved[k], &b) != nil || a != b {
+			return unavailable
 		}
 	}
 	return nil
