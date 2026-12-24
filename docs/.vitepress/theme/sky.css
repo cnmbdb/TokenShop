@@ -21,19 +21,19 @@
   --vp-c-brand-soft: rgb(0 144 248 / 16%);
 }
 
-.VPButton.brand {
+.VPHero .VPButton.brand.medium {
   /* Avoid a second layer of color around the rounded edge. */
   border: 0;
   padding: 1px 21px;
   background-image: linear-gradient(180deg, #0077cf, #0064ce);
 }
 
-.VPButton.brand:hover {
-  filter: brightness(0.95);
+.VPHero .VPButton.brand:hover {
+  background-image: linear-gradient(180deg, #0070c5, #005ec2);
 }
 
-.VPButton.brand:active {
-  filter: brightness(0.89);
+.VPHero .VPButton.brand:active {
+  background-image: linear-gradient(180deg, #0064b8, #0053af);
 }
 
 @media (forced-colors: active) {
