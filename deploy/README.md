@@ -24,8 +24,8 @@ unset pass
 | 系统 | 服务器本机端口 | 数据库及账号 | Redis |
 | --- | --- | --- | --- |
 | TokenShop | 5173 | tokenshop | 未使用 |
-| Sub2API | 18080 | sub2api | sub-cache |
-| New API | 13000 | newapi | new-cache |
+| Sub2API | 18080 | sub2api | redis DB 0 |
+| New API | 13000 | newapi | redis DB 1 |
 
 TokenShop 默认访问 http://127.0.0.1:5173 。Sub2API 使用 ADMIN_EMAIL 与 SUB_ADMIN_PASSWORD 登录，生成管理员 API Key。New API 在本机完成初始化后获取管理员 ID 和访问令牌。填入 .env 的 SUB2API_ADMIN_API_KEY、NEW_API_USER_ID、NEW_API_ACCESS_TOKEN。运行 `docker compose up -d --no-deps tokenshop`，在系统集成页逐个测试。测试不代表推理、分润已打通。
 
@@ -34,3 +34,10 @@ TokenShop 默认访问 http://127.0.0.1:5173 。Sub2API 使用 ADMIN_EMAIL 与 S
 ## 数据维护
 
 PostgreSQL 18 共用实例，初始化脚本仅在空数据卷执行。不要挂载开发环境的 PostgreSQL 16 数据卷。分别备份三库、角色、上游数据卷和 .env，验证恢复后再升级。更换环境变量不会自动轮换已有数据库密码。使用 docker compose down 停机时保留卷。更新上游时单独替换对应镜像摘要并复测。
+
+
+### 共享 Redis
+
+Redis 只供上游应用缓存使用。账号绑定、授权、托售、上下架、定价和健康检查均由 TokenShop 进程执行，任务状态存放在 PostgreSQL。两个上游沿用官方镜像，无需安装插件或额外运行同步容器。
+
+旧环境升级请先停两个上游，将原 new-cache 的 DB 0 复制到原 sub-cache 空闲的 DB 1，核对后停止两台旧 Redis，再启动新编排。共享 Redis 复用原 subcache 卷与 SUB_CACHE 密码，保留 sub-cache 网络别名兼容旧配置。旧 newcache 卷可留作回退。两个逻辑库共享权限和内存，勿执行 FLUSHALL。

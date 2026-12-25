@@ -14,7 +14,7 @@ docker compose up -d --build --wait
 docker compose ps
 ```
 
-Docker Desktop 的 Containers 页面中，展开 **tokenshop-stack** 即可看到 TokenShop、Sub2API、New API、PostgreSQL 和两个 Redis，共 6 个容器。仓库根目录和 `deploy/` 的命令指向同一个项目，不会启动第二套服务。不要另加 `-p` 或设置不同的 `COMPOSE_PROJECT_NAME`，否则 Compose 会另建一套。
+Docker Desktop 的 Containers 页面中，展开 **tokenshop-stack** 即可看到 TokenShop、Sub2API、New API、PostgreSQL 和一个共享 Redis，共 5 个容器。仓库根目录和 `deploy/` 的命令指向同一个项目，不会启动第二套服务。不要另加 `-p` 或设置不同的 `COMPOSE_PROJECT_NAME`，否则 Compose 会另建一套。
 
 - TokenShop：http://127.0.0.1:5173
 - Sub2API：http://127.0.0.1:18080
@@ -172,3 +172,15 @@ Sub2API 0.2.30 可在未设置 SUB2API_ADMIN_API_KEY 时通过 SUB2API_ADMIN_JWT
 在开发机运行 `sh deploy/qa/relay.sh`。要求使用本项目的本机 Docker 网络、专用开发 Sub2API、有效的本机管理员 JWT、Python 3 和 Docker。脚本使用临时 PostgreSQL、官方 New API 镜像和模拟模型服务，经过 TokenShop 的真实 HTTP 处理器、队列、Sub2API 与 New API。仅模型响应是固定测试数据。开发 Sub2API 会产生测试用量与审计记录，测试结束后清理临时账号、服务用户和专属分组。不要在生产网络运行。
 
 检查项包括零余额拦截、平台准入、买家分组可见性、两档价格的实际扣额、改价异常下架、暂停恢复与删除。当前扣额断言以镜像默认 gpt-4o 基价为准，升级镜像后如官方定价变化，需要先核对基价。
+
+### 自动 CL
+
+在「系统集成」开启「自动 CL · 新增托售账号自动准入」需要算力池管理权限。默认关闭，不改变已有账号。仅已审核的供应商可在添加账号时选择：
+
+- 跟随平台规则。采用绑定完成时该供应商为该平台保存的默认托售规则。
+- 自动 CL 托售。填写模型和倍率，仅本账号生效，覆盖平台规则。
+- 仅绑定账号。即使平台已开启自动托售，本次也不创建渠道。
+
+在默认模式（TS_AUTO_PROVISION 留空）使用此功能。管理员须配置两个上游的管理凭据，并为专属服务用户设置合理的初始内部额度或手动分配。零余额不会上架。手动管理仍使用两个上游各自的官方后台。请勿将测试凭据复制到生产环境。
+
+用 `TS_DIRECT_CL=1 sh deploy/qa/relay.sh` 验证自动准入分支。该测试在一次性测试数据库开启策略，并给新建测试服务用户分配 0.05 内部额度。默认的 `sh deploy/qa/relay.sh` 验证手动准入和零余额拦截。两者均使用普通会员提交申请，由独立管理员审核。

@@ -202,6 +202,7 @@ func (a *app) resources(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u Us
 		return
 	}
 	var in struct {
+		Sale                                                                                                       *saleChoice
 		Settings                                                                                                   *accountSettings
 		OpenAI                                                                                                     *openAISettings
 		ModelMapping                                                                                               map[string]string
@@ -218,6 +219,27 @@ func (a *app) resources(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u Us
 		return
 	}
 	action := r.PathValue("action")
+	var choice any
+	if in.Sale != nil {
+		if action != "start" && action != "manual" {
+			fail(w, 400, "只能在添加时选择托售方式")
+			return
+		}
+		if in.Sale.Enabled {
+			models, valid := saleModels(in.Sale.Models)
+			if !valid || in.Sale.Ratio < 0.01 || in.Sale.Ratio > 100 {
+				fail(w, 400, "请填写托售模型及 0.01 至 100 的倍率")
+				return
+			}
+			in.Sale.Models = models
+		}
+		raw, err := json.Marshal(in.Sale)
+		if err != nil {
+			internal(w, err)
+			return
+		}
+		choice = string(raw)
+	}
 	for from, to := range in.ModelMapping {
 		if strings.TrimSpace(from) == "" || strings.TrimSpace(to) == "" || len(from) > 200 || len(to) > 200 || len(in.ModelMapping) > 150 {
 			fail(w, 400, "请检查模型映射，最多支持 150 项")
@@ -320,7 +342,7 @@ func (a *app) resources(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u Us
 		if automatic() || p != "openai" {
 			group = 0
 		}
-		_, e = a.db.Exec(`INSERT INTO supplier_resources(owner_id,name,group_id,status,state_digest,session_digest,upstream_session,provider,automatic,stage) VALUES($1,$2,$3,'pending',$4,$5,$6,$7,$8,'authorization')`, u.ID, name, group, digest(state), token(r), session, p, automatic())
+		_, e = a.db.Exec(`INSERT INTO supplier_resources(owner_id,name,group_id,status,state_digest,session_digest,upstream_session,provider,automatic,stage,sale_choice) VALUES($1,$2,$3,'pending',$4,$5,$6,$7,$8,'authorization',$9)`, u.ID, name, group, digest(state), token(r), session, p, automatic(), choice)
 		if e != nil {
 			internal(w, e)
 			return
@@ -432,7 +454,7 @@ func (a *app) resources(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u Us
 			return
 		}
 		var resourceID int64
-		e = a.db.QueryRowContext(ctx, `INSERT INTO supplier_resources(owner_id,name,group_id,upstream_id,status,provider,automatic,stage) VALUES($1,$2,$3,$4,'checking',$5,false,'pause') RETURNING id`, u.ID, name, group, account.Data.ID, p).Scan(&resourceID)
+		e = a.db.QueryRowContext(ctx, `INSERT INTO supplier_resources(owner_id,name,group_id,upstream_id,status,provider,automatic,stage,sale_choice) VALUES($1,$2,$3,$4,'checking',$5,false,'pause',$6) RETURNING id`, u.ID, name, group, account.Data.ID, p, choice).Scan(&resourceID)
 		if e != nil {
 			// Even if the local write failed, try to keep this account out of rotation.
 			rescue, stop := context.WithTimeout(context.Background(), 12*time.Second)

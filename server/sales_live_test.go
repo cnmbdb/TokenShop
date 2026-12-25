@@ -23,7 +23,12 @@ func TestLocalSale(t *testing.T) {
 	t.Setenv("NEW_API_USER_ID", "1")
 	t.Setenv("SUB2API_OAUTH_GROUP_ID", "2")
 	t.Setenv("TS_AUTO_PROVISION", "false")
-	t.Setenv("TS_SERVICE_INITIAL_BALANCE", "0")
+	autoCL := os.Getenv("TS_DIRECT_CL") == "1"
+	if autoCL {
+		t.Setenv("TS_SERVICE_INITIAL_BALANCE", "0.05")
+	} else {
+		t.Setenv("TS_SERVICE_INITIAL_BALANCE", "0")
+	}
 	db, err := sql.Open("postgres", os.Getenv("TEST_DATABASE_URL"))
 	if err != nil {
 		t.Fatal(err)
@@ -56,17 +61,33 @@ func TestLocalSale(t *testing.T) {
 		}
 		return w
 	}
-	cookie = call("login", `{"Email":"test@example.test","Password":"dummy-test-pass"}`).Result().Cookies()[0]
+	admin := call("login", `{"Email":"test@example.test","Password":"dummy-test-pass"}`).Result().Cookies()[0]
+	const login = `{"Email":"supplier@example.test","Password":"supplier-test-pass"}`
+	call("register", login)
+	member := call("login", login).Result().Cookies()[0]
+	cookie = member
 	call("supplier", `{"Name":"demo","Description":"test"}`)
-	if _, err = db.Exec("UPDATE suppliers SET status='approved'"); err != nil {
-		t.Fatal(err)
+	cookie = admin
+	var pending []supplier
+	if err = json.Unmarshal(call("suppliers", "").Body.Bytes(), &pending); err != nil || len(pending) != 1 {
+		t.Fatal("supplier application missing")
 	}
+	owner := pending[0].ID
+	call("suppliers", fmt.Sprintf(`{"ID":%d,"Revision":1,"Status":"approved"}`, owner))
+	if autoCL {
+		call("cl-policy", `{"AutoAdmit":true}`)
+	}
+	cookie = member
 	id := time.Now().Unix()
 	if _, err = db.Exec(fmt.Sprintf("ALTER SEQUENCE supplier_resources_id_seq RESTART WITH %d", id)); err != nil {
 		t.Fatal(err)
 	}
-	call("sales", `{"Provider":"openai","Models":"gpt-4o","Enabled":true,"Ratio":1.25}`)
-	call("center/manual", fmt.Sprintf(`{"Name":"saleqa-%d","Provider":"openai","Credentials":{"api_key":"dummy-%d"}}`, id, id))
+	if autoCL {
+		call("center/manual", fmt.Sprintf(`{"Name":"saleqa-%d","Provider":"openai","Credentials":{"api_key":"dummy-%d"},"Sale":{"Enabled":true,"Models":"gpt-4o","Ratio":1.25}}`, id, id))
+	} else {
+		call("sales", `{"Provider":"openai","Models":"gpt-4o","Enabled":true,"Ratio":1.25}`)
+		call("center/manual", fmt.Sprintf(`{"Name":"saleqa-%d","Provider":"openai","Credentials":{"api_key":"dummy-%d"}}`, id, id))
+	}
 	ctx := context.Background()
 	deleted := false
 	defer func() {
@@ -125,34 +146,44 @@ func TestLocalSale(t *testing.T) {
 		if _, ok := groups["default"]; !ok {
 			t.Fatal("default group disappeared")
 		}
-		entry, found := groups[saleGroup(1, id)]
+		entry, found := groups[saleGroup(owner, id)]
 		if found != (expected != 0) || entry.Ratio != expected {
 			t.Fatalf("buyer visibility=%v price=%v want=%v", found, entry.Ratio, expected)
 		}
 		t.Log("buyer price", expected)
 	}
-	awaitSync(false)
-	checkBuyer(0)
-	if read().Applied != 1.25 {
-		t.Fatal("price not applied")
-	}
-	call("pool", fmt.Sprintf(`{"ID":%d,"Enabled":true}`, id))
-	if v := read(); v.Listed || v.Health != "Sub2API 服务用户余额不足" {
-		t.Fatal("zero balance was not gated", v)
-	}
-	var service int64
-	if err = db.QueryRow("SELECT service_user_id FROM supplier_resources WHERE id=$1", id).Scan(&service); err != nil {
-		t.Fatal(err)
-	}
-	if err = sub2apiRequest(ctx, "POST", fmt.Sprintf("users/%d/balance", service), map[string]any{"balance": 0.01, "operation": "set", "notes": "disposable QA account"}); err != nil {
-		t.Fatal("QA service balance setup", err)
-	}
-	if err = a.checkNode(id); err != nil {
-		t.Fatal(err)
-	}
-	t.Log(read())
-	if !read().Listed {
-		t.Fatal("listing not available")
+	if autoCL {
+		awaitSync(true)
+		if !read().Approved || read().Applied != 1.25 {
+			t.Fatal("automatic listing failed")
+		}
+		t.Log("automatic CL listed without manual approval or balance update")
+	} else {
+		awaitSync(false)
+		checkBuyer(0)
+		if read().Applied != 1.25 {
+			t.Fatal("price not applied")
+		}
+		cookie = admin
+		call("pool", fmt.Sprintf(`{"ID":%d,"Enabled":true}`, id))
+		cookie = member
+		if v := read(); v.Listed || v.Health != "Sub2API 服务用户余额不足" {
+			t.Fatal("zero balance was not gated", v)
+		}
+		var service int64
+		if err = db.QueryRow("SELECT service_user_id FROM supplier_resources WHERE id=$1", id).Scan(&service); err != nil {
+			t.Fatal(err)
+		}
+		if err = sub2apiRequest(ctx, "POST", fmt.Sprintf("users/%d/balance", service), map[string]any{"balance": 0.01, "operation": "set", "notes": "disposable QA account"}); err != nil {
+			t.Fatal("QA service balance setup", err)
+		}
+		if err = a.checkNode(id); err != nil {
+			t.Fatal(err)
+		}
+		t.Log(read())
+		if !read().Listed {
+			t.Fatal("listing not available")
+		}
 	}
 	checkBuyer(1.25)
 	if os.Getenv("TS_RELAY_QA") == "1" {
@@ -163,7 +194,7 @@ func TestLocalSale(t *testing.T) {
 		if err := sub2apiRequest(ctx, "PUT", fmt.Sprintf("accounts/%d", upstream), map[string]any{"credentials": map[string]string{"api_key": "dummy-test-only", "base_url": "http://ts-qa-model:8080"}}); err != nil {
 			t.Fatal("configure QA model", err)
 		}
-		checkRelay(t, ctx, saleGroup(1, id), read().Channel, 1.25)
+		checkRelay(t, ctx, saleGroup(owner, id), read().Channel, 1.25)
 	}
 	resource := fmt.Sprintf(`{"ID":%d}`, id)
 	call("center/pause", resource)
@@ -179,7 +210,7 @@ func TestLocalSale(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	if err = setSalePrice(ctx, tx, 1, id, 1.5); err != nil {
+	if err = setSalePrice(ctx, tx, owner, id, 1.5); err != nil {
 		t.Fatal(err)
 	}
 	if err = tx.Commit(); err != nil {
@@ -197,14 +228,14 @@ func TestLocalSale(t *testing.T) {
 		t.Fatal("price drift left channel active")
 	}
 	checkBuyer(0)
-	t.Log("zero-balance and external pricing gates verified")
+	t.Log("external pricing gate verified")
 	for _, flag := range []bool{true, false} {
 		call("sales", fmt.Sprintf(`{"ID":%d,"Models":"gpt-4o","Enabled":%t,"Ratio":0.85}`, id, flag))
 		awaitSync(flag)
 		if flag {
 			checkBuyer(0.85)
 			if os.Getenv("TS_RELAY_QA") == "1" {
-				checkRelay(t, ctx, saleGroup(1, id), read().Channel, 0.85)
+				checkRelay(t, ctx, saleGroup(owner, id), read().Channel, 0.85)
 			}
 		} else {
 			checkBuyer(0)

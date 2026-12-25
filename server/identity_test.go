@@ -554,7 +554,67 @@ func testIdentity(t *testing.T, live bool) {
 			}
 		}
 	})
+	t.Run("SaleOwnerIsolation", func(t *testing.T) {
+		call(nil, "sales", "", 401)
+		call(memberCookie, "cl-policy", "", 403)
+		call(memberCookie, "cl-policy", `{"AutoAdmit":true}`, 403)
+		call(admin, "cl-policy", `{"AutoAdmit":true}`, 204)
+		if !strings.Contains(call(admin, "cl-policy", "", 200).Body.String(), `"AutoAdmit":true`) {
+			t.Fatal("auto-admit policy not saved")
+		}
+		call(admin, "sales", "", 403)
+		if _, err := scoped.Exec(`INSERT INTO suppliers(user_id,name,description,status) VALUES(1,'other supplier','test','approved')`); err != nil {
+			t.Fatal(err)
+		}
+		var rid int64
+		if err := scoped.QueryRow(`INSERT INTO supplier_resources(owner_id,name,group_id,status,stage) VALUES(1,'private-sale',0,'paused','ready') RETURNING id`).Scan(&rid); err != nil {
+			t.Fatal(err)
+		}
+		call(admin, "sales", `{"Provider":"openai","Models":"owner-model","Ratio":1.25,"Enabled":true}`, 204)
+		call(memberCookie, "sales", `{"Provider":"openai","Models":"member-model","Ratio":0.85,"Enabled":true}`, 204)
+		for _, choice := range []struct {
+			raw     any
+			enabled bool
+			models  string
+		}{
+			{nil, true, "member-model"}, {`{"Enabled":false}`, false, ""}, {`{"Enabled":true,"Models":"override","Ratio":1.1}`, true, "override"},
+		} {
+			var resource int64
+			if err := scoped.QueryRow(`INSERT INTO supplier_resources(owner_id,name,group_id,status,stage,sale_choice) VALUES(2,'policy-test',0,'checking','pause',$1) RETURNING id`, choice.raw).Scan(&resource); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := scoped.Exec("UPDATE supplier_resources SET status='paused',stage='ready' WHERE id=$1", resource); err != nil {
+				t.Fatal(err)
+			}
+			var admitted bool
+			var models string
+			if err := scoped.QueryRow("SELECT pool_enabled,coalesce(s.models,'') FROM supplier_resources r LEFT JOIN sale_listings s ON r.id=s.resource_id WHERE r.id=$1", resource).Scan(&admitted, &models); err != nil || admitted != choice.enabled || models != choice.models {
+				t.Fatal("policy mismatch", admitted, models, err)
+			}
+		}
+		call(admin, "cl-policy", `{"AutoAdmit":false}`, 204)
+		call(admin, "sales", fmt.Sprintf(`{"ID":%d,"Models":"private-model","Ratio":1.25,"Enabled":true}`, rid), 204)
+		call(memberCookie, "sales", fmt.Sprintf(`{"ID":%d,"Models":"member-model","Ratio":0.01,"Enabled":false}`, rid), 409)
+		memberData := call(memberCookie, "sales", "", 200).Body.String()
+		if strings.Contains(memberData, "private-sale") || strings.Contains(memberData, "owner-model") || strings.Contains(memberData, "private-model") || !strings.Contains(memberData, "member-model") {
+			t.Fatal("supplier data isolation failed")
+		}
+		var view struct{ Defaults, Accounts []sale }
+		if err := json.Unmarshal(call(admin, "sales", "", 200).Body.Bytes(), &view); err != nil || len(view.Defaults) != 1 || view.Defaults[0].Models != "owner-model" || len(view.Accounts) != 1 || view.Accounts[0].ID != rid || view.Accounts[0].Ratio != 1.25 || !view.Accounts[0].Enabled {
+			t.Fatal("other supplier changed owner pricing")
+		}
+		for _, bad := range []string{
+			`{"Provider":"openai","Models":"a","Ratio":0}`,
+			`{"Provider":"openai","Models":"a","Ratio":101}`,
+			`{"Provider":"openai","Models":"a","Ratio":1,"Owner":1}`,
+			`{"Provider":"openai","Models":"a","Ratio":1,"Channel":900,"Listed":true}`,
+		} {
+			call(memberCookie, "sales", bad, 400)
+		}
+	})
 	review(4, "suspended", "check", 204)
+	call(memberCookie, "sales", "", 403)
+	call(memberCookie, "sales", `{"Provider":"openai","Models":"a","Ratio":1}`, 403)
 	call(memberCookie, "center/enable", `{"ID":1}`, 403)
 	apply(5, 409)
 	review(5, "approved", "", 204)

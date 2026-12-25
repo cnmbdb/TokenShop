@@ -91,7 +91,11 @@ func (a *app) sales(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u User) 
 		respond(w, out)
 		return
 	}
-	var v sale
+	var v struct {
+		ID       int64
+		Provider string
+		saleChoice
+	}
 	if !decode(w, r, &v) {
 		return
 	}
@@ -315,4 +319,34 @@ func (a *app) bindSale(ctx context.Context, id, owner, account int64, p, models 
 		return errors.New("专属密钥或渠道创建失败，请管理员核对进度")
 	}
 	return nil
+}
+
+type saleChoice struct {
+	Enabled bool
+	Models  string
+	Ratio   float64
+}
+
+func clPolicy(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u User) {
+	var v struct{ AutoAdmit *bool }
+	if r.Method == "GET" {
+		if err := tx.QueryRow("SELECT auto_admit FROM cl_policy WHERE singleton").Scan(&v.AutoAdmit); err != nil {
+			internal(w, err)
+			return
+		}
+		respond(w, v)
+		return
+	}
+	if !decode(w, r, &v) {
+		return
+	}
+	if v.AutoAdmit == nil {
+		fail(w, 400, "请选择自动准入策略")
+		return
+	}
+	_, err := tx.Exec("UPDATE cl_policy SET auto_admit=$1 WHERE singleton", *v.AutoAdmit)
+	if err == nil {
+		err = audit(tx, u.ID, "自动 CL 准入", fmt.Sprint(*v.AutoAdmit))
+	}
+	done(w, tx, err)
 }
