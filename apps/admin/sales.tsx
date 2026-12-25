@@ -14,9 +14,9 @@ function state(v:Listing){
  if(v.Phase==="provisioning")return "创建渠道中";
  if(!v.Enabled)return "未托售";
  if(v.Listed)return "已上架";
+ if(!v.Approved)return "等待平台准入";
  if(!v.Active)return "账号已暂停";
  if(v.Health&&v.Health!=="正常"&&v.Health!=="待检查")return v.Health;
- if(!v.Approved)return "等待平台准入";
  return v.Health==="正常"?"等待渠道同步":v.Health;
 }
 
