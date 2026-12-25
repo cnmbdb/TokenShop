@@ -291,14 +291,31 @@ func (a *app) provision(ctx context.Context, id, owner, group int64, p, alias, s
 		}
 		return a.completePause(ctx, owner, id)
 	}
-	var channel any
-	if auto {
+	return a.createRoute(ctx, id, owner, group, p, name, config(p, "MODELS"), stage)
+}
+func channelType(p string) int {
+	if spec, ok := providers[p]; ok {
+		return spec.Channel
+	}
+	if p == "typesafe" || p == "antigravity" {
+		return 14
+	}
+	return 1
+}
+func (a *app) createRoute(ctx context.Context, id, owner, group int64, p, name, models string, stage func(string) error) error {
+	var e error
+	var channel int64
+	{
 		if e := stage("identity"); e != nil {
 			return e
 		}
 		email := name + "-" + nonce()[:8] + "@example.invalid"
 		pass := nonce()
-		user, e := oauthCall(ctx, "users", map[string]any{"email": email, "password": pass, "allowed_groups": []int64{group}, "restrict_public_groups": true, "concurrency": 1, "role": "user"})
+		balance, err := strconv.ParseFloat(os.Getenv("TS_SERVICE_INITIAL_BALANCE"), 64)
+		if err != nil || !(balance > 0 && balance <= 1000000) {
+			balance = 0
+		}
+		user, e := oauthCall(ctx, "users", map[string]any{"balance": balance, "email": email, "password": pass, "allowed_groups": []int64{group}, "restrict_public_groups": true, "concurrency": 1, "role": "user"})
 		if e != nil || user.Data.ID <= 0 {
 			return unavailable
 		}
@@ -336,7 +353,7 @@ func (a *app) provision(ctx context.Context, id, owner, group int64, p, alias, s
 			return e
 		}
 		routeName := fmt.Sprintf("ts_%d_%d", owner, id)
-		created, e := newChannel(ctx, map[string]any{"type": providers[p].Channel, "name": name, "key": key.Data.Key, "models": config(p, "MODELS"), "group": routeName, "base_url": base, "status": 2})
+		created, e := newChannel(ctx, map[string]any{"type": channelType(p), "name": name, "key": key.Data.Key, "models": models, "group": routeName, "base_url": base, "status": 2})
 		if e != nil {
 			return e
 		}

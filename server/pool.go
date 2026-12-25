@@ -135,9 +135,10 @@ func (v *node) channel(ctx context.Context, path string) bool {
 		Name, Group, Models string
 		Base                string `json:"base_url"`
 	}
-	if !poolAPI(ctx, false, path, 0, &c) || c.ID != v.Channel || c.Type != providers[v.Provider].Channel || c.Name != fmt.Sprintf("tokenshop-%d-%d", v.Owner, v.ID) || c.Group != fmt.Sprintf("ts_%d_%d", v.Owner, v.ID) || strings.TrimRight(c.Base, "/") != strings.TrimRight(os.Getenv("SUB2API_URL"), "/") {
+	if !poolAPI(ctx, false, path, 0, &c) || c.ID != v.Channel || c.Type != channelType(v.Provider) || c.Name != fmt.Sprintf("tokenshop-%d-%d", v.Owner, v.ID) || c.Group != fmt.Sprintf("ts_%d_%d", v.Owner, v.ID) || strings.TrimRight(c.Base, "/") != strings.TrimRight(os.Getenv("SUB2API_URL"), "/") {
 		return false
 	}
+	v.Models = pq.StringArray{}
 	v.Status = c.Status
 	for _, m := range strings.Split(c.Models, ",") {
 		if m = strings.TrimSpace(m); m != "" {
@@ -146,7 +147,50 @@ func (v *node) channel(ctx context.Context, path string) bool {
 	}
 	return true
 }
-func (v *node) sync(ctx context.Context) {
+
+type saleRequirements struct {
+	Service   int64
+	Ratio     float64
+	Models    string
+	Permitted bool
+}
+
+func (v node) saleHealth(ctx context.Context, s saleRequirements) string {
+	if !s.Permitted {
+		return "托售未开启或待同步"
+	}
+	if strings.Join(v.Models, ",") != s.Models {
+		return "渠道模型与托售设置不符"
+	}
+	var user struct {
+		ID         int64
+		Status     string
+		Balance    float64
+		Groups     []int64 `json:"allowed_groups"`
+		Restricted bool    `json:"restrict_public_groups"`
+	}
+	check, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if !poolAPI(check, true, fmt.Sprintf("/api/v1/admin/users/%d", s.Service), 0, &user) || user.ID != s.Service {
+		return "服务用户核验失败"
+	}
+	if user.Status != "active" || !user.Restricted || len(user.Groups) != 1 || user.Groups[0] != v.Group {
+		return "服务用户状态或分组异常"
+	}
+	if user.Balance <= 0 {
+		return "Sub2API 服务用户余额不足"
+	}
+	prices, err := readRatios(check)
+	if err != nil {
+		return "New API 定价核验失败"
+	}
+	var actual float64
+	if json.Unmarshal(prices[saleGroup(v.Owner, v.ID)], &actual) != nil || actual != s.Ratio {
+		return "渠道倍率不一致，请重新同步价格"
+	}
+	return "正常"
+}
+func (v *node) sync(ctx context.Context, s *saleRequirements) {
 	path := fmt.Sprintf("/api/channel/%d", v.Channel)
 	v.Status = 0
 	v.Models = pq.StringArray{}
@@ -157,6 +201,9 @@ func (v *node) sync(ctx context.Context) {
 	v.Health = v.accountHealth(ctx)
 	if len(v.Models) == 0 {
 		v.Health = "未配置模型"
+	}
+	if s != nil && v.Health == "正常" {
+		v.Health = v.saleHealth(ctx, *s)
 	}
 	want := 2
 	if v.Enabled && v.Active && v.Approved && v.Health == "正常" {
@@ -180,16 +227,26 @@ func (v *node) sync(ctx context.Context) {
 	}
 }
 func (a *app) checkNode(id int64) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 14*time.Second)
+	return a.reconcileNode(id, true)
+}
+func (a *app) reconcileNode(id int64, wait bool) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 22*time.Second)
 	defer cancel()
 	tx, e := a.db.BeginTx(ctx, nil)
 	if e != nil {
 		return e
 	}
 	defer tx.Rollback()
-	var locked bool
-	if e = tx.QueryRow("SELECT pg_try_advisory_xact_lock(-$1::bigint)", id).Scan(&locked); e != nil || !locked {
-		return e
+	// A user change must see the new state even when an older check is in flight.
+	if wait {
+		if _, e = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(-$1::bigint)", id); e != nil {
+			return e
+		}
+	} else {
+		var locked bool
+		if e = tx.QueryRowContext(ctx, "SELECT pg_try_advisory_xact_lock(-$1::bigint)", id).Scan(&locked); e != nil || !locked {
+			return e
+		}
 	}
 	var v node
 	if e = v.scan(tx.QueryRow(poolFields+" WHERE id=$1", id)); e == sql.ErrNoRows {
@@ -197,7 +254,28 @@ func (a *app) checkNode(id int64) error {
 	} else if e != nil {
 		return e
 	}
-	v.sync(ctx)
+	var saleCheck saleRequirements
+	var requirements *saleRequirements
+	e = tx.QueryRowContext(ctx, `SELECT coalesce(r.service_user_id,0),s.ratio,s.models,s.enabled AND s.phase='synced' AND s.applied IS NOT DISTINCT FROM s.ratio FROM sale_listings s JOIN supplier_resources r ON r.id=s.resource_id WHERE s.resource_id=$1`, id).Scan(&saleCheck.Service, &saleCheck.Ratio, &saleCheck.Models, &saleCheck.Permitted)
+	if e == nil {
+		requirements = &saleCheck
+	} else if e != sql.ErrNoRows {
+		return e
+	}
+	v.sync(ctx, requirements)
+	if requirements != nil {
+		visible := v.Health == "正常" && v.Status == 1 && v.Approved && v.Active && v.Enabled
+		if err := saleVisibility(ctx, tx, v.Owner, v.ID, v.Provider, visible); err != nil {
+			if visible {
+				path := fmt.Sprintf("/api/channel/%d", v.Channel)
+				v.Status = 0
+				if poolAPI(ctx, false, path+"/status", 2, nil) {
+					v.channel(ctx, path)
+				}
+			}
+			v.Health = "买家分组同步失败"
+		}
+	}
 	_, e = tx.Exec(`UPDATE supplier_resources SET health=$1,checked_at=now(),channel_status=$2,models=$3 WHERE id=$4 AND pool_enabled=$5 AND (status='active')=$6 AND (SELECT approved FROM pool WHERE id=$4)=$7`, v.Health, v.Status, v.Models, id, v.Enabled, v.Active, v.Approved)
 	if e != nil {
 		return e
@@ -225,7 +303,7 @@ func (a *app) monitor() {
 			workers <- struct{}{}
 			go func(n int64) {
 				defer func() { <-workers }()
-				if a.checkNode(n) != nil {
+				if a.reconcileNode(n, false) != nil {
 					log.Printf("resource %d check failed", n)
 				}
 			}(id)
