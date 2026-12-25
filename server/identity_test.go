@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
@@ -524,6 +525,33 @@ func testIdentity(t *testing.T, live bool) {
 		var status string
 		if err := scoped.QueryRow("SELECT status FROM supplier_resources WHERE id=$1 AND stage='ready'", id).Scan(&status); err != nil || status != "paused" || creates.Load() != 1 || pauses.Load() != 2 {
 			t.Fatal("pause retry failed")
+		}
+	})
+	t.Run("SaleRecovery", func(t *testing.T) {
+		for _, fixture := range []struct {
+			stage, age, want string
+			channel          int64
+		}{
+			{"ready", "10 minutes", "queued", 5010}, {"channel", "10 minutes", "review", 5011}, {"channel", "1 minute", "provisioning", 5012},
+		} {
+			var id int64
+			err := scoped.QueryRow(`INSERT INTO supplier_resources(owner_id,name,group_id,status,upstream_id,service_user_id,key_id,channel_id,automatic,stage)
+ VALUES(2,'recovery',$1,'paused',$1,$1,$1,$1,true,$2) RETURNING id`, fixture.channel, fixture.stage).Scan(&id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = scoped.Exec(`INSERT INTO sale_listings(resource_id,owner_id,enabled,models,ratio,phase,updated_at) VALUES($1,2,true,'demo',1,'provisioning',now()-$2::interval)`, id, fixture.age); err != nil {
+				t.Fatal(err)
+			}
+			for i := 0; i < 2; i++ {
+				if err = a.recoverSales(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var phase string
+			if err = scoped.QueryRow("SELECT phase FROM sale_listings WHERE resource_id=$1", id).Scan(&phase); err != nil || phase != fixture.want {
+				t.Fatal(phase, err)
+			}
 		}
 	})
 	review(4, "suspended", "check", 204)

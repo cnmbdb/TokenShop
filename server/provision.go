@@ -359,7 +359,11 @@ func (a *app) createRoute(ctx context.Context, id, owner, group int64, p, name, 
 		}
 		channel = created
 	}
-	_, e = a.db.Exec("UPDATE supplier_resources SET channel_id=$1,status='paused',stage='ready' WHERE id=$2", channel, id)
+	_, e = a.db.Exec(`WITH bound AS (
+ UPDATE supplier_resources SET channel_id=$1,status='paused',stage='ready' WHERE id=$2 RETURNING id
+ )
+ UPDATE sale_listings SET phase='queued',issue='',updated_at=now()
+ WHERE resource_id IN (SELECT id FROM bound) AND phase='provisioning'`, channel, id)
 	return e
 }
 func newChannel(ctx context.Context, ch map[string]any) (int64, error) {
