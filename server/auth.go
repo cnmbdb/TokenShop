@@ -284,6 +284,8 @@ func (a *app) password(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u Use
 }
 func (a *app) handler() http.Handler {
 	m := http.NewServeMux()
+	m.HandleFunc("GET /api/extensions/newapi-navigation", a.guard("extensions.manage", a.navSettings))
+	m.HandleFunc("POST /api/extensions/newapi-navigation", a.guard("extensions.manage", a.navSettings))
 	m.HandleFunc("GET /api/mail/config", a.publicMail)
 	m.HandleFunc("POST /api/mail/code", a.publicCode)
 	m.HandleFunc("POST /api/mail/reset", a.resetMailPassword)
@@ -375,6 +377,7 @@ func main() {
 		log.Fatal("set APP_ORIGIN to HTTPS origin or http://127.0.0.1:5173")
 	}
 	a := app{db, origin, secure}
+	a.startNewAPIWebProxy()
 	go a.directoryWorker()
 	go a.mailWorker()
 	go a.monitor()
