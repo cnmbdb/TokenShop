@@ -7,7 +7,7 @@ set -C
 command -v openssl >/dev/null
 tmp=$(mktemp)
 trap 'rm -f "$tmp"' EXIT
-for key in POSTGRES_PASSWORD SHOP_DB SUB_DB NEW_DB SUB_CACHE SUB_ADMIN_PASSWORD JWT_SECRET TOTP_ENCRYPTION_KEY SESSION_SECRET; do
+for key in POSTGRES_PASSWORD SHOP_DB SUB_DB NEW_DB SUB_CACHE SUB_ADMIN_PASSWORD JWT_SECRET TOTP_ENCRYPTION_KEY SESSION_SECRET MAIL_ENCRYPTION_KEY; do
  val=$(openssl rand -hex 32)
  echo "$key=$val" >> "$tmp"
 done

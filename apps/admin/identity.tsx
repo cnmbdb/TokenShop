@@ -32,6 +32,7 @@ export type User = {
   Enabled: boolean;
   Permissions: string[];
   LastLogin: string | null;
+  EmailVerified: boolean;
 };
 type Role = {
   ID: number;
@@ -49,6 +50,7 @@ const grants: Record<string, string> = {
   "integrations.manage": "系统集成",
   "pool.manage": "管理算力资源池",
   "suppliers.review": "供应商审核",
+  "mail.manage": "邮件设置",
 };
 export class AccountReviewRequired extends Error {}
 
@@ -149,74 +151,57 @@ async function jumpNewAPI(config:SSOConfig){
   const result=await api<{URL:string}>("sso/open",{});
   location.assign(result.URL);
 }
+type MailConfig={Enabled:boolean;RequireRegistration:boolean};
+function useMailConfig(){return useQuery({queryKey:["mail-config"],queryFn:()=>api<MailConfig>("mail/config"),retry:false,staleTime:15000});}
+function MailCode({send,disabled}:{send:()=>void;disabled:boolean}){
+ const [until,setUntil]=useState(0);
+ const [remaining,setRemaining]=useState(0);
+ useEffect(()=>{const tick=()=>setRemaining(Math.max(0,Math.ceil((until-Date.now())/1000)));tick();const id=setInterval(tick,1000);return()=>clearInterval(id)},[until]);
+ return <label className="grid gap-2">邮箱验证码<div className="flex gap-2"><Input name="Code" required inputMode="numeric" pattern="[0-9]{6}" maxLength={6} autoComplete="one-time-code" placeholder="6 位验证码"/><Button className="shrink-0" variant="outline" type="button" disabled={disabled||remaining>0} onClick={()=>{setUntil(Date.now()+60000);send();}}>{remaining>0?`${remaining}s`:"获取验证码"}</Button></div></label>
+}
 function Auth() {
-  const [register, set] = useState(false);
-  const [notice, msg] = useState("");
-  const config=useSSOConfig();
-  const [automatic,setAutomatic]=useState(false);
-  const [autoPending,setAutoPending]=useState(false);
-  const external=useMutation({mutationFn:sharedLogin,onSuccess:sessionChanged});
-  useEffect(()=>{
-    if(config.data?.SharedBrowser&&!automatic&&!register&&!localStorage.getItem("ts:sso-signed-out")&&document.cookie.split("; ").includes("new_api_has_session=1")){
-      setAutomatic(true);setAutoPending(true);
-      void sharedLogin().then(sessionChanged).catch(()=>{}).finally(()=>setAutoPending(false));
-    }
-  },[config.data?.SharedBrowser,automatic,register]);
-  const login = useMutation({
-    mutationFn: (v: unknown) => api(register ? "register" : "login", v),
-    onSuccess: () => {
-      if (register) {
-        set(false);
-        msg("注册成功，请登录。新账号默认为普通会员。");
-      } else sessionChanged();
-    },
-  });
-  return (
-    <main className="grid min-h-dvh place-items-center p-5">
-      <Card className="w-full max-w-sm p-7">
-        <div className="flex items-center gap-2 text-lg font-bold">
-          <BrandMark />
-          TokenShop
-        </div>
-        <h1 className="text-2xl font-semibold">
-          {register ? "注册会员" : "登录账号"}
-        </h1>
-        {notice && <Notice title="注册成功">{notice.replace(/^注册成功，/, "")}</Notice>}
-        <form
-          key={String(register)}
-          className="grid gap-5"
-          onSubmit={(e) => {
-            const v = field(e);
-            if (!register) {
-              v.Password = v.Current;
-              delete v.Current;
-            }
-            login.mutate(v);
-          }}
-        >
-          <Email />
-          <Password current={!register} />
-          {errorText(login.error)}
-          <Button disabled={login.isPending||autoPending||external.isPending}>
-            {autoPending?"正在检查 New API 会话…":register ? "注册" : "登录"}
-          </Button>
-        </form>
-        {config.data?.SharedBrowser&&!register&&<Button variant="outline" type="button" disabled={external.isPending||login.isPending||autoPending} onClick={()=>external.mutate()}><Link2/>{external.isPending?"正在验证 New API 会话…":"使用已登录的 New API 账号"}</Button>}
-        {errorText(external.error)}
-        <Button
-          variant="link"
-          disabled={login.isPending}
-          onClick={() => {
-            msg("");
-            login.reset();
-            set(!register);
-          }}
-        >
-          {register ? "已有账号，返回登录" : "注册普通会员"}
-        </Button>
-      </Card>
-    </main>
-  );
+ const [mode,setMode]=useState<"login"|"register"|"reset">("login");
+ const register=mode==="register";
+ const reset=mode==="reset";
+ const [notice,msg]=useState("");
+ const [email,setEmail]=useState("");
+ const config=useSSOConfig();
+ const mail=useMailConfig();
+ const [automatic,setAutomatic]=useState(false);
+ const [autoPending,setAutoPending]=useState(false);
+ const external=useMutation({mutationFn:sharedLogin,onSuccess:sessionChanged});
+ const code=useMutation({mutationFn:()=>api("mail/code",{Email:email,Purpose:reset?"reset":"register"})});
+ useEffect(()=>{
+  if(config.data?.SharedBrowser&&!automatic&&mode==="login"&&!localStorage.getItem("ts:sso-signed-out")&&document.cookie.split("; ").includes("new_api_has_session=1")){
+   setAutomatic(true);setAutoPending(true);
+   void sharedLogin().then(sessionChanged).catch(()=>{}).finally(()=>setAutoPending(false));
+  }
+ },[config.data?.SharedBrowser,automatic,mode]);
+ const login=useMutation({mutationFn:(v:unknown)=>api(reset?"mail/reset":register?"register":"login",v),onSuccess:()=>{
+  if(register||reset){setMode("login");msg(reset?"密码重置成功，请重新登录。":"注册成功，请登录。新账号默认为普通会员。");code.reset();}
+  else sessionChanged();
+ }});
+ function switchMode(next:typeof mode){msg("");login.reset();code.reset();setMode(next);}
+ const codeRequired=reset||(register&&mail.data?.RequireRegistration);
+ return <main className="grid min-h-dvh place-items-center p-5"><Card className="w-full max-w-sm p-7">
+  <div className="flex items-center gap-2 text-lg font-bold"><BrandMark/>TokenShop</div>
+  <h1 className="text-2xl font-semibold">{reset?"找回密码":register?"注册会员":"登录账号"}</h1>
+  {notice&&<Notice title="操作成功">{notice}</Notice>}
+  <form key={mode} className="grid gap-5" onSubmit={e=>{const v=field(e);if(mode==="login"){v.Password=v.Current;delete v.Current;}login.mutate(v);}}>
+   <label className="grid gap-2">邮箱<Input name="Email" value={email} onChange={e=>setEmail(e.target.value)} autoComplete="username" required type="email" placeholder="name@example.com"/></label>
+   {codeRequired&&<MailCode key={email+"-"+mode} disabled={!mail.data?.Enabled||!email.includes("@")||code.isPending} send={()=>code.mutate()}/>}
+   {code.isSuccess&&<Notice title="验证码已请求">如果邮箱符合条件，请检查收件箱（含垃圾邮件）。</Notice>}
+   {errorText(code.error)}
+   <Password current={mode==="login"} label={reset?"设置新密码":"密码"}/>
+   {errorText(login.error)}
+   {register&&mail.data?.RequireRegistration&&!mail.data.Enabled&&<Notice error title="邮件验证暂时不可用">请联系管理员。</Notice>}
+   <Button disabled={login.isPending||autoPending||external.isPending||(register&&(mail.isPending||Boolean(mail.data?.RequireRegistration&&!mail.data.Enabled)))}>{autoPending?"正在检查 New API 会话…":reset?"重置密码":register?"注册":"登录"}</Button>
+  </form>
+  {mode==="login"&&mail.data?.Enabled&&<Button variant="link" type="button" onClick={()=>switchMode("reset")}>忘记密码？</Button>}
+  {config.data?.SharedBrowser&&mode==="login"&&<Button variant="outline" type="button" disabled={external.isPending||login.isPending||autoPending} onClick={()=>external.mutate()}><Link2/>{external.isPending?"正在验证 New API 会话…":"使用已登录的 New API 账号"}</Button>}
+  {errorText(external.error)}
+  <Button variant="link" disabled={login.isPending} onClick={()=>switchMode(mode==="login"?"register":"login")}>{mode==="login"?"注册普通会员":"返回登录"}</Button>
+ </Card></main>;
 }
 function useLogout() {
   return useMutation({
@@ -244,6 +229,12 @@ export function LogoutButton() {
 
 export function Account({ user }: { user: User }) {
   const [passwordOpen, setPasswordOpen] = useState(false);
+  const [verifyOpen,setVerifyOpen]=useState(false);
+  const [current,setCurrent]=useState("");
+  const mail=useMailConfig();
+  const client=useQueryClient();
+  const requestVerify=useMutation({mutationFn:()=>api("mail/verify",{Current:current,Code:""})});
+  const verify=useMutation({mutationFn:(Code:string)=>api("mail/verify",{Current:current,Code}),onSuccess:()=>{setCurrent("");setVerifyOpen(false);client.invalidateQueries({queryKey:["me"]});}});
   const logout = useLogout();
   const config=useSSOConfig();
   const jump=useMutation({mutationFn:()=>jumpNewAPI(config.data!)});
@@ -272,6 +263,7 @@ export function Account({ user }: { user: User }) {
           {link.error&&<DropdownMenuLabel className="text-xs text-destructive whitespace-normal">{link.error.message}</DropdownMenuLabel>}
           {link.isSuccess&&<DropdownMenuLabel className="text-xs">已关联当前 New API 账号</DropdownMenuLabel>}
           <DropdownMenuSeparator />
+          {mail.data?.Enabled&&<DropdownMenuItem disabled={user.EmailVerified} onSelect={()=>{setCurrent("");requestVerify.reset();verify.reset();setVerifyOpen(true);}}>{user.EmailVerified?"邮箱已验证":"验证邮箱"}</DropdownMenuItem>}
           <DropdownMenuItem onSelect={() => { change.reset(); setPasswordOpen(true); }}>
             <UserRound />修改密码
           </DropdownMenuItem>
@@ -282,6 +274,16 @@ export function Account({ user }: { user: User }) {
         </DropdownMenuContent>
       </DropdownMenu>
       {logout.error && <span className="sr-only" role="alert">退出失败，请重试</span>}
+      <Panel title="验证邮箱" open={verifyOpen} onOpenChange={v=>{setVerifyOpen(v);if(!v)setCurrent("");}} trigger={null}>
+       <form className="grid gap-4" onSubmit={e=>{const v=field(e);verify.mutate(String(v.Code));}}>
+        <p className="text-sm text-muted-foreground">{user.Email} · 验证后普通会员可通过邮箱找回密码。</p>
+        <label className="grid gap-2">当前密码<Input value={current} type="password" onChange={e=>setCurrent(e.target.value)} autoComplete="current-password" minLength={12} required/></label>
+        <MailCode disabled={current.length<12||requestVerify.isPending} send={()=>requestVerify.mutate()}/>
+        {requestVerify.isSuccess&&<Notice title="验证码已请求">请检查收件箱。</Notice>}
+        {errorText(requestVerify.error)}{errorText(verify.error)}
+        <Button disabled={verify.isPending}>确认验证</Button>
+       </form>
+      </Panel>
       <Panel title="修改密码" open={passwordOpen} onOpenChange={setPasswordOpen} trigger={null}>
         <form className="grid gap-4" onSubmit={(e) => change.mutate(field(e))}>
           <Password label="当前密码" current />
@@ -636,7 +638,7 @@ export function Management({ page, user }: { page: string; user: User }) {
             {page === "users" &&
               rows?.map((v) => (
                 <TableRow key={v.ID}>
-                  <TableCell>{v.Email}</TableCell>
+                  <TableCell><div className="grid gap-1"><span>{v.Email}</span><span className="w-fit"><Badge tone={v.EmailVerified?"success":"neutral"}>{v.EmailVerified?"邮箱已验证":"邮箱未验证"}</Badge></span></div></TableCell>
                   <TableCell>{v.Role}</TableCell>
                   <TableCell>
                     <Badge tone={v.Enabled ? "success" : "danger"}>

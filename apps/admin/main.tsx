@@ -18,6 +18,7 @@ import {
   Users,
   Shield,
   ScrollText,
+  Mail,
 } from "lucide-react";
 import { Panel, Button, Separator, Switch, Breadcrumb, BreadcrumbList, BreadcrumbItem, BreadcrumbPage, BreadcrumbSeparator, LoadingRows, Notice } from "./components/ui";
 import { cn } from "./utils";
@@ -27,6 +28,7 @@ import { Session, Account, LogoutButton, Management, type User } from "./identit
 const Pool = lazy(() => import("./pool").then((m) => ({ default: m.Pool })));
 const Verify = lazy(() => import("./verify").then((m) => ({ default: m.Verify })));
 const Integrations = lazy(() => import("./integrations").then((m) => ({ default: m.Integrations })));
+const MailSettings = lazy(() => import("./mail-settings").then(m=>({default:m.MailSettings})));
 const Gallery = lazy(() => import("./gallery").then((m) => ({ default: m.Gallery })));
 const menus = [
   {
@@ -52,6 +54,7 @@ const menus = [
     icon: Plug,
     perm: "integrations.manage",
   },
+  { perm: "mail.manage", id: "mail", name: "邮件设置", icon: Mail },
   { perm: "roles.manage", id: "components", name: "组件库", icon: Blocks },
 ];
 function usePreference(key: string) {
@@ -218,6 +221,8 @@ function App({ user }: { user: User }) {
             <Pool />
           ) : page.id === "suppliers" ? (
             <Suppliers user={user} review />
+          ) : page.id === "mail" ? (
+            <MailSettings />
           ) : page.id === "integrations" ? (
             <Integrations />
           ) : ["users", "roles", "audit"].includes(page.id) ? (

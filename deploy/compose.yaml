@@ -86,6 +86,8 @@ services:
       DATABASE_URL: postgres://tokenshop:${SHOP_DB:?}@postgres:5432/tokenshop?sslmode=disable
       APP_ORIGIN: ${APP_ORIGIN:?}
       SUB2API_URL: http://sub2api:8080
+      MAIL_ENCRYPTION_KEY: ${MAIL_ENCRYPTION_KEY:-}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
       SSO_CLIENT_ID: ${SSO_CLIENT_ID:-}
       SSO_CLIENT_SECRET: ${SSO_CLIENT_SECRET:-}
       SSO_REDIRECT_URI: ${SSO_REDIRECT_URI:-}

@@ -112,3 +112,24 @@ func probeIntegration(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u User
 	status := s.check(r.Context())
 	respond(w, map[string]any{"status": status, "ms": time.Since(start).Milliseconds()})
 }
+
+// Read-only supplier view. Never return upstream addresses or credentials.
+func saleConnections(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u User) {
+	if !approved(w, tx, u) {
+		return
+	}
+	type result struct {
+		Status string
+		Ms     int64
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+	defer cancel()
+	check := func(s upstream) result {
+		start := time.Now()
+		status := s.check(ctx)
+		return result{status, time.Since(start).Milliseconds()}
+	}
+	sub := check(upstream{os.Getenv("SUB2API_URL"), os.Getenv("SUB2API_ADMIN_API_KEY"), os.Getenv("SUB2API_ADMIN_JWT"), true})
+	net := check(upstream{os.Getenv("NEW_API_URL"), os.Getenv("NEW_API_ACCESS_TOKEN"), os.Getenv("NEW_API_USER_ID"), false})
+	respond(w, map[string]result{"sub2api": sub, "newapi": net})
+}

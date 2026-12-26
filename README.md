@@ -204,3 +204,18 @@ Sub2API 0.2.30 可在未设置 SUB2API_ADMIN_API_KEY 时通过 SUB2API_ADMIN_JWT
 运行 `bash deploy/qa/sso.sh`（Mac Docker Desktop、Python 3）。脚本使用现有官方 New API 镜像，创建独立临时网络、PostgreSQL 和 New API 实例及测试账号，检查两方向的真实会话、同一身份、原生回跳、目录同步、未登录和跨站拦截；测试完成自动清理临时容器，不启动生产服务。需要本机 5173 和 13001 端口空闲。
 
 可选真实 Chrome UI 验证：使用本机已安装的 Chrome 和 playwright-core，设置 `SSO_BROWSER_QA=1`（如需指定模块路径使用 PLAYWRIGHT_CORE），再运行上述脚本。
+
+### 邮件中心（Resend）
+
+TokenShop 自带 Go 邮件驱动与 PostgreSQL 发信队列，直接调用 Resend 的 HTTPS API（443），无需 SMTP、npm 运行时、插件容器或 Redis。邮件默认关闭，升级不会要求已有账号重新验证，也不会自动发送邮件。
+
+1. 在 Resend 验证专用发件域名（配置 SPF / DKIM，建议使用独立发件子域），创建仅限该域发送权限的 API Key。
+2. 给 TokenShop 服务设置持久的 `MAIL_ENCRYPTION_KEY`（32 字节十六进制，命令 `openssl rand -hex 32`）。新单机部署的 `deploy/prepare.sh` 会生成此密钥。已有部署需自行补入服务环境；勿将密钥提交到 Git，也不要在容器重建时重新生成。
+3. 管理后台 → 邮件设置 → Resend，填入发件名称、发件邮箱、API Key 并保存。也可在服务环境变量中使用 `RESEND_API_KEY`；后台存储的加密密钥优先，清空后使用环境变量。密钥只写不回显。
+4. 先发送测试邮件并查看实际收件箱，再启用邮件服务与注册验证。发送记录的「Resend 已受理」仅代表 Resend 返回消息 ID，并不保证实际投递。真实送达、退信等由 Resend 后台查看。
+
+首次启用时可选要求新会员邮箱验证码；验证码 6 位、10 分钟有效、60 秒重发间隔、5 次错误尝试上限。已有会员可在「我的账号」提供当前密码后验证现有邮箱。仅已验证的普通会员允许邮件重置密码，重置后注销全部 TokenShop 会话。管理员账号、未验证邮箱、New API 自动关联的合成邮箱不允许通过此流程重置。可选密码登录安全通知对同一邮箱 30 分钟内去重。New API 本身的独立邮箱功能不受此模块接管。
+
+队列使用 AES-GCM 加密临时内容，发送后清除内容，验证码校验仅保存 HMAC。瞬时错误最多尝试 3 次，通过 Resend Idempotency-Key 防重复；邮件日志保留 30 天。保留数据库备份与对应的服务加密密钥，避免恢复后无法解密。关闭邮件不影响已有密码登录。
+
+本地测试：`npm test` / `npm run build`（apps/admin），Go 测试使用独立 PostgreSQL `TEST_DATABASE_URL`；`PLAYWRIGHT_CORE=/path/to/playwright-core bash deploy/qa/mail.sh` 使用临时 PostgreSQL、真实 Chrome 和仅在 Go 测试二进制存在的模拟 Resend HTTP 服务测试注册、找回密码、管理员设置及发信记录。不会发送真实邮件或修改正式容器。
