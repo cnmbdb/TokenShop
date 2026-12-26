@@ -51,13 +51,14 @@ const member = 1
 const root = 2
 
 type User struct {
-	ID          int64
-	Email       string
-	RoleID      int64
-	Role        string
-	Enabled     bool
-	Permissions pq.StringArray
-	LastLogin   *time.Time
+	ID            int64
+	Email         string
+	RoleID        int64
+	Role          string
+	Enabled       bool
+	Permissions   pq.StringArray
+	LastLogin     *time.Time
+	EmailVerified bool
 }
 
 func (u User) can(p string) bool {
@@ -72,11 +73,11 @@ func (u User) can(p string) bool {
 	return false
 }
 
-const fields = "u.id,u.email,u.role_id,r.name,u.enabled,r.permissions,u.last_login"
+const fields = "u.id,u.email,u.role_id,r.name,u.enabled,r.permissions,u.last_login,u.email_verified_at IS NOT NULL"
 const accounts = " FROM users u JOIN roles r ON r.id=u.role_id "
 
 func (u *User) scan(row interface{ Scan(...any) error }) error {
-	return row.Scan(&u.ID, &u.Email, &u.RoleID, &u.Role, &u.Enabled, &u.Permissions, &u.LastLogin)
+	return row.Scan(&u.ID, &u.Email, &u.RoleID, &u.Role, &u.Enabled, &u.Permissions, &u.LastLogin, &u.EmailVerified)
 }
 func audit(tx *sql.Tx, id int64, action, detail string) error {
 	_, e := tx.Exec("INSERT INTO audit(actor,action,detail) VALUES($1,$2,$3)", id, action, detail)

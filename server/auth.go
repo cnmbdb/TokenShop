@@ -112,7 +112,7 @@ func (a *app) allow(w http.ResponseWriter, key string, limit int) bool {
 	return true
 }
 func (a *app) auth(w http.ResponseWriter, r *http.Request) {
-	var in struct{ Email, Password string }
+	var in struct{ Email, Password, Code string }
 	if !decode(w, r, &in) {
 		return
 	}
@@ -126,7 +126,35 @@ func (a *app) auth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Path == "/api/register" {
-		_, e := a.db.Exec("INSERT INTO users(email,password_hash) VALUES($1,$2)", email, hashPassword(in.Password))
+		tx, e := a.db.BeginTx(r.Context(), nil)
+		if e != nil {
+			internal(w, e)
+			return
+		}
+		defer tx.Rollback()
+		c, e := loadMail(tx)
+		if e != nil {
+			internal(w, e)
+			return
+		}
+		verified := false
+		if c.Enabled && (c.RequireRegistration || in.Code != "") {
+			if !c.ready() {
+				fail(w, 503, "邮件验证暂时不可用")
+				return
+			}
+			var ok bool
+			ok, e = consumeMailCode(tx, email, "register", in.Code, 0, nil)
+			if !ok || e != nil {
+				rejectMailCode(w, tx, e)
+				return
+			}
+			verified = true
+		}
+		_, e = tx.Exec("INSERT INTO users(email,password_hash,email_verified_at) VALUES($1,$2,CASE WHEN $3 THEN now() END)", email, hashPassword(in.Password), verified)
+		if e == nil {
+			e = tx.Commit()
+		}
 		if e != nil {
 			internal(w, e)
 			return
@@ -174,6 +202,7 @@ func (a *app) auth(w http.ResponseWriter, r *http.Request) {
 	}
 	a.cookie(w, s)
 	w.WriteHeader(204)
+	a.loginMail(id, email)
 }
 
 type endpoint func(http.ResponseWriter, *http.Request, *sql.Tx, User)
@@ -255,6 +284,14 @@ func (a *app) password(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u Use
 }
 func (a *app) handler() http.Handler {
 	m := http.NewServeMux()
+	m.HandleFunc("GET /api/mail/config", a.publicMail)
+	m.HandleFunc("POST /api/mail/code", a.publicCode)
+	m.HandleFunc("POST /api/mail/reset", a.resetMailPassword)
+	m.HandleFunc("POST /api/mail/verify", a.guard("", a.verifyOwnEmail))
+	m.HandleFunc("GET /api/mail/settings", a.guard("mail.manage", a.mailSettings))
+	m.HandleFunc("POST /api/mail/settings", a.guard("mail.manage", a.mailSettings))
+	m.HandleFunc("POST /api/mail/test", a.guard("mail.manage", a.mailTest))
+	m.HandleFunc("GET /api/mail/logs", a.guard("mail.manage", a.mailLogs))
 	m.HandleFunc("POST /api/login", a.auth)
 	m.HandleFunc("POST /api/register", a.auth)
 	m.HandleFunc("POST /api/logout", func(w http.ResponseWriter, r *http.Request) {
@@ -338,6 +375,7 @@ func main() {
 	}
 	a := app{db, origin, secure}
 	go a.directoryWorker()
+	go a.mailWorker()
 	go a.monitor()
 	go a.saleWorker(context.Background())
 	listen := "127.0.0.1:8080"

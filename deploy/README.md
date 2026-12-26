@@ -41,3 +41,7 @@ PostgreSQL 18 共用实例，初始化脚本仅在空数据卷执行。不要挂
 Redis 只供上游应用缓存使用。账号绑定、授权、托售、上下架、定价和健康检查均由 TokenShop 进程执行，任务状态存放在 PostgreSQL。两个上游沿用官方镜像，无需安装插件或额外运行同步容器。
 
 旧环境升级请先停两个上游，将原 new-cache 的 DB 0 复制到原 sub-cache 空闲的 DB 1，核对后停止两台旧 Redis，再启动新编排。共享 Redis 复用原 subcache 卷与 SUB_CACHE 密码，保留 sub-cache 网络别名兼容旧配置。旧 newcache 卷可留作回退。两个逻辑库共享权限和内存，勿执行 FLUSHALL。
+
+### Resend 邮件中心
+
+仅 TokenShop 服务需要此配置。在已有部署的 `.env` 或 Railway 变量中补充持久的 `MAIL_ENCRYPTION_KEY`（`openssl rand -hex 32` 生成），保留加密备份；可选 `RESEND_API_KEY`。首次以新镜像启动会自动应用邮件表迁移。管理员在「邮件设置」填写 Resend 已验证域名的发件地址和 API Key，测试发信后再开启。仅使用 HTTPS 443，不需要映射 SMTP 端口，不新增容器。务必在数据库迁移前验证备份恢复能力，详见仓库 README 邮件中心。
