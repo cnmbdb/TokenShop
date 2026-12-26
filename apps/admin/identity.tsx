@@ -1,7 +1,7 @@
 import { Suppliers } from "./suppliers";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { useQuery, useQueryClient, useMutation } from "@tanstack/react-query";
-import { UserRound, Plus, LogOut } from "lucide-react";
+import { UserRound, Plus, LogOut, ExternalLink, RefreshCw, Link2 } from "lucide-react";
 import { BrandMark } from "./components/brand-mark";
 import {
   Badge,
@@ -121,12 +121,47 @@ function Email() {
   );
 }
 function sessionChanged() {
+  localStorage.removeItem("ts:sso-signed-out");
+  const params=new URLSearchParams(location.search);
+  const next=params.get("sso_return");
+  if(next?.startsWith("/api/sso/authorize?")){
+    location.replace(next);
+    return;
+  }
   localStorage.setItem("ts:session-event", String(Date.now()));
   location.reload();
+}
+type SSOConfig={Enabled:boolean;SharedBrowser:boolean};
+function useSSOConfig(){return useQuery({queryKey:["sso-config"],queryFn:()=>api<SSOConfig>("sso/config"),retry:false,staleTime:60000});}
+async function browserSSO(mode:"login"|"open"|"link"){
+  const response=await fetch("/api/user/auth/tokenshop",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({Mode:mode})});
+  if(!response.ok)throw Object.assign(new Error((await response.text()).trim()||"New API 会话验证失败"),{status:response.status});
+  return response.status===204?null:await response.json() as {URL:string};
+}
+async function sharedLogin(){
+  if(navigator.locks) return navigator.locks.request("tokenshop-newapi-sso",()=>browserSSO("login"));
+  return browserSSO("login");
+}
+async function jumpNewAPI(config:SSOConfig){
+  if(config.SharedBrowser){
+    try{const result=await browserSSO("open");if(result){location.assign(result.URL);return;}}catch(e){if(![401,409].includes((e as {status:number}).status))throw e;}
+  }
+  const result=await api<{URL:string}>("sso/open",{});
+  location.assign(result.URL);
 }
 function Auth() {
   const [register, set] = useState(false);
   const [notice, msg] = useState("");
+  const config=useSSOConfig();
+  const [automatic,setAutomatic]=useState(false);
+  const [autoPending,setAutoPending]=useState(false);
+  const external=useMutation({mutationFn:sharedLogin,onSuccess:sessionChanged});
+  useEffect(()=>{
+    if(config.data?.SharedBrowser&&!automatic&&!register&&!localStorage.getItem("ts:sso-signed-out")&&document.cookie.split("; ").includes("new_api_has_session=1")){
+      setAutomatic(true);setAutoPending(true);
+      void sharedLogin().then(sessionChanged).catch(()=>{}).finally(()=>setAutoPending(false));
+    }
+  },[config.data?.SharedBrowser,automatic,register]);
   const login = useMutation({
     mutationFn: (v: unknown) => api(register ? "register" : "login", v),
     onSuccess: () => {
@@ -162,10 +197,12 @@ function Auth() {
           <Email />
           <Password current={!register} />
           {errorText(login.error)}
-          <Button disabled={login.isPending}>
-            {register ? "注册" : "登录"}
+          <Button disabled={login.isPending||autoPending||external.isPending}>
+            {autoPending?"正在检查 New API 会话…":register ? "注册" : "登录"}
           </Button>
         </form>
+        {config.data?.SharedBrowser&&!register&&<Button variant="outline" type="button" disabled={external.isPending||login.isPending||autoPending} onClick={()=>external.mutate()}><Link2/>{external.isPending?"正在验证 New API 会话…":"使用已登录的 New API 账号"}</Button>}
+        {errorText(external.error)}
         <Button
           variant="link"
           disabled={login.isPending}
@@ -184,7 +221,7 @@ function Auth() {
 function useLogout() {
   return useMutation({
     mutationFn: () => api("logout", {}),
-    onSuccess: sessionChanged,
+    onSuccess: () => { localStorage.setItem("ts:sso-signed-out","1"); localStorage.setItem("ts:session-event",String(Date.now())); location.replace("/"); },
   });
 }
 
@@ -208,9 +245,12 @@ export function LogoutButton() {
 export function Account({ user }: { user: User }) {
   const [passwordOpen, setPasswordOpen] = useState(false);
   const logout = useLogout();
+  const config=useSSOConfig();
+  const jump=useMutation({mutationFn:()=>jumpNewAPI(config.data!)});
+  const link=useMutation({mutationFn:()=>browserSSO("link")});
   const change = useMutation({
     mutationFn: (v: unknown) => api("password", v),
-    onSuccess: sessionChanged,
+    onSuccess: () => { localStorage.setItem("ts:sso-signed-out","1"); localStorage.setItem("ts:session-event",String(Date.now()));location.replace("/"); },
   });
   return (
     <>
@@ -225,6 +265,12 @@ export function Account({ user }: { user: User }) {
             <span className="truncate" title={user.Email}>{user.Email}</span>
             <span className="text-xs font-normal text-muted-foreground">{user.Role}</span>
           </DropdownMenuLabel>
+          <DropdownMenuSeparator />
+          {config.data?.Enabled&&<DropdownMenuItem disabled={jump.isPending} onSelect={(event)=>{event.preventDefault();jump.mutate();}}><ExternalLink/>{jump.isPending?"正在打开…":"前往 New API"}</DropdownMenuItem>}
+          {config.data?.SharedBrowser&&user.RoleID===1&&<DropdownMenuItem disabled={link.isPending} onSelect={(event)=>{event.preventDefault();link.mutate();}}><Link2/>关联当前 New API 账号</DropdownMenuItem>}
+          {jump.error&&<DropdownMenuLabel className="text-xs text-destructive whitespace-normal">{jump.error.message}</DropdownMenuLabel>}
+          {link.error&&<DropdownMenuLabel className="text-xs text-destructive whitespace-normal">{link.error.message}</DropdownMenuLabel>}
+          {link.isSuccess&&<DropdownMenuLabel className="text-xs">已关联当前 New API 账号</DropdownMenuLabel>}
           <DropdownMenuSeparator />
           <DropdownMenuItem onSelect={() => { change.reset(); setPasswordOpen(true); }}>
             <UserRound />修改密码
@@ -266,6 +312,12 @@ export function Session({ children }: { children: (u: User) => ReactNode }) {
       window.removeEventListener("storage", storage);
     };
   }, []);
+  useEffect(()=>{
+    if(q.data){
+      const next=new URLSearchParams(location.search).get("sso_return");
+      if(next?.startsWith("/api/sso/authorize?"))location.replace(next);
+    }
+  },[q.data]);
   if (q.isError)
     return (
       <main className="mx-auto max-w-lg p-5"><Notice title="无法连接账号服务" error retry={() => q.refetch()} /></main>
@@ -276,13 +328,14 @@ export function Session({ children }: { children: (u: User) => ReactNode }) {
     return (
       <main className="mx-auto max-w-6xl p-4 sm:p-6">
         <Card className="p-6">
-          <h1 className="flex items-center gap-2 text-xl font-bold"><BrandMark />TokenShop · 会员中心</h1>
-          <p className="break-all">{q.data.Email}</p>
-
-          <div className="flex items-center gap-2">
-            <Account user={q.data} />
-            <LogoutButton />
-          </div>
+          <header className="flex flex-wrap items-start justify-between gap-4">
+            <h1 className="flex items-center gap-2 text-xl font-bold"><BrandMark />TokenShop · 会员中心</h1>
+            <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2 text-sm">
+              <span className="min-w-0 break-all text-muted-foreground">{q.data.Email}</span>
+              <Account user={q.data} />
+              <LogoutButton />
+            </div>
+          </header>
           <Suppliers user={q.data} />
         </Card>
       </main>
@@ -486,6 +539,27 @@ function useList<T>(id: string, enabled = true) {
     enabled,
   });
 }
+type DirectoryRow={ID:number;Username:string;Email:string;Status:number;LinkedUserID:number|null};
+type DirectorySnapshot={Users:DirectoryRow[];LastSuccess:string|null;LastAttempt:string|null;Error:string};
+function NewAPIDirectory({canSync}:{canSync:boolean}){
+ const [term,search]=useState("");
+ const q=useQuery({queryKey:["newapi-directory"],queryFn:()=>api<DirectorySnapshot>("newapi-directory"),retry:false,refetchInterval:60000});
+ const sync=useMutation({mutationFn:()=>api("newapi-directory",{}),onSettled:()=>q.refetch()});
+ const rows=(q.data?.Users||[]).filter(v=>[v.ID,v.Username,v.Email].join(" ").toLowerCase().includes(term.trim().toLowerCase()));
+ return <Card className="gap-3 p-4">
+  <div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="font-semibold">New API 用户目录</h2><p className="text-sm text-muted-foreground">每 5 分钟自动同步；不复制密码、余额或后台权限。</p></div>
+   <div className="flex flex-wrap items-center gap-2"><Badge tone={q.data?.Error?"warning":q.data?.LastSuccess?"success":"neutral"}>{q.data?.Error?"同步异常":q.data?.LastSuccess?"已同步":"尚未同步"}</Badge>{canSync&&<Button variant="outline" size="sm" disabled={sync.isPending} onClick={()=>sync.mutate()}><RefreshCw className={sync.isPending?"animate-spin":""}/>{sync.isPending?"正在同步…":"立即同步"}</Button>}</div>
+  </div>
+  {q.data?.LastSuccess&&<p className="text-xs text-muted-foreground">最近成功：{new Date(q.data.LastSuccess).toLocaleString()}</p>}
+  {q.data?.Error&&<Notice title="同步未完成">{q.data.Error}</Notice>}
+  {errorText(sync.error)}
+  {q.isPending?<LoadingRows label="正在读取 New API 用户目录…"/>:q.isError?<Notice title="目录加载失败" error retry={()=>q.refetch()}/>:<>
+   <div className="flex flex-wrap items-center justify-between gap-2"><SearchField aria-label="搜索 New API 用户" placeholder="搜索 ID、用户名或邮箱" value={term} onChange={(e)=>search(e.target.value)} onClear={()=>search("")}/><Badge>{rows.length} 条</Badge></div>
+   <Table><TableHeader><TableRow>{["New API ID","用户名","邮箱","状态","TokenShop 关联"].map(h=><TableHead key={h}>{h}</TableHead>)}</TableRow></TableHeader><TableBody>{rows.map(v=><TableRow key={v.ID}><TableCell>#{v.ID}</TableCell><TableCell>{v.Username}</TableCell><TableCell>{v.Email||"未填写"}</TableCell><TableCell><Badge tone={v.Status===1?"success":"danger"}>{v.Status===1?"正常":"停用"}</Badge></TableCell><TableCell>{v.LinkedUserID?<Badge tone="success">已关联 #{v.LinkedUserID}</Badge>:<Badge>未关联</Badge>}</TableCell></TableRow>)}</TableBody></Table>
+   {!rows.length&&<Empty>{term?"没有匹配的 New API 用户":"暂无已同步用户"}</Empty>}
+  </>}
+ </Card>
+}
 export function Management({ page, user }: { page: string; user: User }) {
   const [term, search] = useState("");
   const manage = user.Permissions.includes("roles.manage");
@@ -620,6 +694,7 @@ export function Management({ page, user }: { page: string; user: User }) {
         {page === "audit" && !audit.data?.length && <Empty>暂无审计日志</Empty>}
       </Card>
       )}
+      {page==="users"&&<NewAPIDirectory canSync={user.Permissions.includes("users.manage")}/>}
     </>
   );
 }

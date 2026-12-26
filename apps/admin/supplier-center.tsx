@@ -1,5 +1,6 @@
 import {OpenAIOptions,defaults} from "./openai-settings";
 import {Sales} from "./sales";
+import {buildSaleChoice, type SaleMode, type SaleChoice} from "./sale-form";
 import {ModelRules} from "./model-rules";
 import { useState, useEffect, useRef } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -200,6 +201,11 @@ export function AddSource({ onChanged, providers, routes={},ollamaModels=[] }: {
   const endpoints=routes[provider]?.[accountType==="api_key"?"payg":accountType];
   const [project,setProject]=useState("");
   const [options,setOptions]=useState(defaults);
+  const [saleMode,setSaleMode]=useState<SaleMode>("inherit");
+  const [saleModels,setSaleModels]=useState("");
+  const [saleRate,setSaleRate]=useState("1");
+
+  function resetSale(){setSaleMode("inherit");setSaleModels("");setSaleRate("1")}
   const [advanced, setAdvanced] = useState(false);
   const [credentialError, setCredentialError] = useState("");
   const [mapping,setMapping]=useState<Record<string,string>>({});
@@ -211,7 +217,7 @@ export function AddSource({ onChanged, providers, routes={},ollamaModels=[] }: {
   const oauthFinish = useMutation({ onSettled:onChanged, mutationFn: (input: Record<string, unknown>) => api("center/finish", input), onMutate: () => { setCredentialError(""); setOauthDone(false); }, onSuccess: () => setOauthDone(true) });
   const reviewError = [start.error,oauthFinish.error].find(error=>error instanceof AccountReviewRequired);
   const submitted=!!(reviewError||oauthDone||start.data);
-  const busy=start.isPending||oauthFinish.isPending;
+  const busy=start.isPending||oauthFinish.isPending||oauth.isPending;
   const types = providerTypes[provider] ?? [{ id: "manual", title: names[provider] ?? provider, subtitle: "凭证" }];
   function resetAuth(){
     setOauthUrl("");setOauthDone(false);setOauthCallback("");setCredentialError("");
@@ -220,14 +226,17 @@ export function AddSource({ onChanged, providers, routes={},ollamaModels=[] }: {
   function defaultMapping(id:string):Record<string,string>{
     return id==="ollama_cloud"?Object.fromEntries(ollamaModels.map(m=>[m,m])):{};
   }
-  const pickProvider = (id: string) => { if(id===provider)return;setOptions(defaults);setMapping(defaultMapping(id));setProtocol("adaptive");select(id);setMethod(id==="gemini"?"google_one":"oauth");setProject(""); setAccountType(providerTypes[id]?.[0]?.id ?? "manual"); resetAuth(); start.reset(); };
+  const pickProvider = (id: string) => { if(id===provider)return;resetSale();setOptions(defaults);setMapping(defaultMapping(id));setProtocol("adaptive");select(id);setMethod(id==="gemini"?"google_one":"oauth");setProject(""); setAccountType(providerTypes[id]?.[0]?.id ?? "manual"); resetAuth(); start.reset(); };
   return (
-    <Panel title="添加算力账号" className="flex flex-col overflow-hidden w-[min(95vw,896px)]" scrollContent open={open} onOpenChange={next=>{if(busy)return;setOpen(next);setMethod(provider==="gemini"?"google_one":"oauth");setAccountName("");setRemark("");setAdvanced(false);setProject("");setOptions(defaults);setMapping(defaultMapping(provider));setStep(1);resetAuth()}} trigger={<Button size="sm"><Plus />添加账号</Button>}>
+    <Panel title="添加算力账号" className="flex flex-col overflow-hidden w-[min(95vw,896px)]" scrollContent open={open} onOpenChange={next=>{if(busy)return;resetSale();setOpen(next);setMethod(provider==="gemini"?"google_one":"oauth");setAccountName("");setRemark("");setAdvanced(false);setProject("");setOptions(defaults);setMapping(defaultMapping(provider));setStep(1);resetAuth()}} trigger={<Button size="sm"><Plus />添加账号</Button>}>
       <form className="flex min-h-0 flex-col" onSubmit={(e) => {
         e.preventDefault(); const d = new FormData(e.currentTarget);
         setCredentialError("");
         if(needsClient||waitingForClient||oauth.isPending||busy||submitted)return;
         if(!accountName.trim()){setCredentialError("请填写账号名称");return}
+        let Sale: SaleChoice | undefined;
+        try { Sale=buildSaleChoice(saleMode,saleModels,saleRate); }
+        catch(error){setCredentialError((error as Error).message);return}
         const expires=String(d.get("expires_at")||"");
         const Settings={
           Remark:remark,Concurrency:Number(d.get("concurrency")||10),
@@ -258,12 +267,12 @@ export function AddSource({ onChanged, providers, routes={},ollamaModels=[] }: {
         if(provider==="ollama_cloud"&&!Object.keys(mapping).length){setAdvanced(true);setCredentialError("Ollama Cloud 至少需要一个可计费模型");return}
         const credentials={monthly_credit_usd:accountType==="ollama_credits"?Number(d.get("monthly_credit_usd")):undefined,api_key:String(d.get("api_key")||"").trim(),account_mode:accountType,api_protocol:protocol};
         if(!credentials.api_key){setCredentialError("请输入 API Key");return}
-        start.mutate({ Name: accountName, Remark: remark, Provider: provider, AccountType: accountType, AuthMethod: authMethod, Credentials: credentials, Settings,OpenAI:provider==="openai"?options:undefined,ModelMapping:mapping,
+        start.mutate({ Sale, Name: accountName, Remark: remark, Provider: provider, AccountType: accountType, AuthMethod: authMethod, Credentials: credentials, Settings,OpenAI:provider==="openai"?options:undefined,ModelMapping:mapping,
           ProxyURL: String(d.get("proxy_url") === "custom" ? d.get("proxy_custom_url") || "" : d.get("proxy_url") || ""), UpstreamID: String(d.get("upstream_id") || ""), Concurrency: Number(d.get("concurrency") || 10), LoadFactor: Number(d.get("load_factor") || 10), Priority: Number(d.get("priority") || 1), BillingMultiplier: Number(d.get("billing_multiplier") || 1), ExpiresAt: String(d.get("expires_at") || ""), AutoPauseOnExpiry: d.get("auto_pause") === "on", TemporaryUnavailable: d.get("temporary_unavailable") === "on", InterceptWarmup: d.get("intercept_warmup") === "on", TLSFingerprint: d.get("tls_fingerprint") === "on", SessionMasking: d.get("session_masking") === "on", CacheTTLOverride: d.get("cache_ttl") === "on", Quota5h: d.get("quota_5h") === "on", QuotaSession: d.get("quota_session") === "on", QuotaRPM: d.get("quota_rpm") === "on", QuotaUserRate: d.get("quota_user_rate") === "on", UserRateMode: String(d.get("user_rate_mode") || "off"), CustomRelayURL: String(d.get("relay_url") || ""), Groups: String(d.get("groups") || "") });
       }}>
         {submitted ? <div className="overflow-y-auto p-6" role="status">
           {reviewError ? <Notice title="提交待核对" error>{reviewError.message}</Notice> :
-            <Notice title="已提交到 Sub2API">账号已创建并暂停，请在账号列表核对后启用。</Notice>}
+            <Notice title="已提交到 Sub2API">{saleMode==="auto"?"账号已绑定。请在渠道托售与定价中查看密钥生成、定价和上架进度。":saleMode==="off"?"账号已绑定，未开启托售。":"账号已绑定，托售状态请查看平台规则和账号列表。"}</Notice>}
         </div> : <div ref={scrollArea} className="grid min-w-0 grid-cols-1 gap-5 overflow-y-auto overscroll-contain px-3 py-5 sm:px-6">
           {authMethod==="oauth"&&<div className="flex items-center justify-center gap-2 text-sm"><span className="grid size-8 place-items-center rounded-full bg-teal-500 text-white">1</span>授权方式<span className="mx-2 h-px w-8 bg-border"/><span className={step===2?"grid size-8 place-items-center rounded-full bg-teal-500 text-white":"grid size-8 place-items-center rounded-full bg-muted"}>2</span>{channel} 账户授权</div>}
         <div className={step===1?"grid min-w-0 gap-5":"hidden"}>
@@ -325,10 +334,29 @@ export function AddSource({ onChanged, providers, routes={},ollamaModels=[] }: {
               </Label>)}
           </fieldset>}
           {authMethod==="apikey" && <Label key={provider+accountType} className="grid gap-2">{channel} API Key<Input type="password" autoComplete="off" required name="api_key" placeholder="请输入 API Key"/></Label>}
+          <fieldset className="grid min-w-0 gap-3 rounded-xl border bg-muted/20 p-4">
+            <legend className="px-1 text-sm font-semibold">渠道托售</legend>
+            <div className="flex flex-wrap gap-4">
+              {([["inherit","跟随平台规则"],["auto","自动 CL 托售"],["off","仅绑定账号"]] as const).map(([id,title])=>
+                <label key={id} className="flex items-center gap-2 text-sm">
+                  <input type="radio" name="sale-mode" checked={saleMode===id} onChange={()=>setSaleMode(id)}/>{title}
+                </label>)}
+            </div>
+            {saleMode==="auto"&&<>
+              <Label className="grid gap-2">托售模型<Input required value={saleModels} onChange={e=>setSaleModels(e.target.value)} placeholder="多个模型用英文逗号分隔"/></Label>
+              <Label className="grid gap-2">New API 基准价倍率<Input required type="number" min="0.01" max="100" step="0.0001" value={saleRate} onChange={e=>setSaleRate(e.target.value)}/></Label>
+              <p className="text-xs leading-5 text-muted-foreground">由 Sub2API 生成专属密钥，自动创建 New API 渠道。开启平台自动 CL 准入时无需人工审核渠道；否则需管理员准入。余额和定价检查通过后上架。1 倍为基准价。</p>
+            </>}
+          </fieldset>
           <div className="grid gap-4 rounded-xl border bg-muted/20 p-4"><div className="border-b pb-3"><strong>账号行为</strong><p className="text-xs text-muted-foreground">提交后同步到 Sub2API 的调度控制</p></div>{[["temporary_unavailable", "临时不可调度", "当错误码与关键词同时匹配时，按规则暂停账号或模型"], ["intercept_warmup", "拦截预热请求", "启用后，标题生成等预热请求将返回 mock 响应，不消耗上游 token"], ["tls_fingerprint", "TLS 指纹模拟", "模拟 Node.js/Claude Code 客户端的 TLS 指纹"], ["session_masking", "会话 ID 伪装", "启用后将在 15 分钟内固定 metadata.user_id 中的 session ID"], ["cache_ttl", "缓存 TTL 强制替换", "将所有缓存创建 token 强制按指定的 TTL 类型计费"]].map(([id, title, desc]) => <label key={id} className="flex items-center justify-between gap-4"><span><strong className="block text-sm">{title}</strong><span className="text-xs text-muted-foreground">{desc}</span></span><Switch name={id} aria-label={title} /></label>)}<div className="mt-1 rounded-lg border bg-background p-3"><strong className="block text-sm">配额控制</strong><span className="text-xs text-muted-foreground">配置费用窗口、会话限制、客户端亲和等调度控制。</span>{[["quota_5h", "5h 窗口费用控制", "限制账号在 5 小时窗口内的费用使用"], ["quota_session", "会话数量控制", "限制同时活跃的会话数量"], ["quota_rpm", "RPM 限制", "限制每分钟请求数量，保护上游账号"], ["quota_user_rate", "用户消息限速", "对用户消息施加发送限制，避免触发上游 RPM 限制"]].map(([id, title, desc]) => <label key={id} className="mt-3 flex items-center justify-between gap-4"><span><strong className="block text-sm">{title}</strong><span className="text-xs text-muted-foreground">{desc}</span></span><Switch name={id} aria-label={title} /></label>)}<div className="mt-3 flex flex-wrap gap-2"><span className="self-center text-xs text-muted-foreground">用户消息限速：</span>{[["off", "关闭"], ["soft", "软性限速"], ["serial", "串行队列"]].map(([id, title]) => <label key={id} className="cursor-pointer"><input className="sr-only peer" type="radio" name="user_rate_mode" value={id} defaultChecked={id === "off"} /><span className="inline-flex rounded-md border px-3 py-1.5 text-xs peer-checked:border-primary peer-checked:bg-primary/10">{title}</span></label>)}</div></div></div>
           <Button type="button" onClick={() => setAdvanced((v) => !v)} variant="outline">{advanced ? "收起高级配置" : "展开高级配置"}</Button>
           <div className={advanced?"grid min-w-0 gap-5 rounded-xl border bg-muted/20 p-4":"hidden"}><ModelRules key={provider+accountType} provider={provider} mode={accountType} protocol={protocol} canSync={authMethod==="apikey"} value={mapping} change={setMapping}/><div className="grid gap-2"><Label>代理</Label><select name="proxy_url" className="h-9 rounded-md border border-input bg-transparent px-3 text-sm"><option value="">无代理</option><option value="custom">自定义代理地址</option></select><Input name="proxy_custom_url" placeholder="自定义代理地址（可选）" /><span className="text-xs text-muted-foreground">正在寻找合适的代理 IP？可在 Sub2API 中配置代理池。</span></div>{provider==="openai"&&<OpenAIOptions value={options} change={setOptions} oauth={authMethod==="oauth"}/>}<div className="grid gap-3 sm:grid-cols-2"><Label className="grid gap-1.5">上游 ID<Input name="upstream_id" placeholder="留空不记录" /></Label><Label className="grid gap-1.5">并发数<Input name="concurrency" type="number" min={1} defaultValue={10} /></Label><Label className="grid gap-1.5">负载因子<Input name="load_factor" type="number" min={1} step={1} placeholder="默认跟随并发数" /></Label><Label className="grid gap-1.5">优先级<Input name="priority" type="number" min={0} defaultValue={1} /><span className="text-xs text-muted-foreground">数值越小越优先使用</span></Label><Label className="grid gap-1.5">账号计费倍率<Input name="billing_multiplier" type="number" min={0} step="0.01" defaultValue={1} /><span className="text-xs text-muted-foreground">0 表示不计费</span></Label><Label className="grid gap-1.5">自定义转发地址<Input name="relay_url" placeholder="可选中继服务地址" /></Label></div><Label className="grid gap-1.5">分组（可填多个 ID，用逗号分隔）<Input name="groups" placeholder="例如 2,3" /></Label><Label className="grid gap-1.5">过期时间<Input name="expires_at" type="datetime-local" /><span className="text-xs text-muted-foreground">留空表示不过期，按浏览器本地时区解释。</span></Label><div className="flex gap-2"><Button type="button" size="sm" variant="outline" onClick={(e) => { const f=(e.currentTarget.form?.elements.namedItem("expires_at") as HTMLInputElement); if(f) f.value=localExpiry(1); }}>1 个月</Button><Button type="button" size="sm" variant="outline" onClick={(e) => { const f=(e.currentTarget.form?.elements.namedItem("expires_at") as HTMLInputElement); if(f) f.value=localExpiry(12); }}>1 年</Button></div><label className="flex items-center justify-between"><span><strong>过期自动暂停调度</strong><span className="block text-xs text-muted-foreground">账号过期后自动暂停</span></span><Switch name="auto_pause" defaultChecked aria-label="过期自动暂停调度" /></label></div>
-        </div>{step===2 && <div className="grid gap-5 rounded-xl border border-border bg-card p-5 text-foreground"><div className="flex items-center gap-3"><span className="grid size-12 place-items-center rounded-lg bg-primary text-primary-foreground"><Link2 size={24} /></span><div><h3 className="text-xl font-semibold">{channel} 账户授权</h3><p className="mt-1 text-sm text-muted-foreground">Authorization Method</p></div></div><p className="text-sm text-muted-foreground">请按照以下步骤完成 {channel} 账户的授权：</p><section className="grid gap-4 rounded-lg border border-border bg-muted/20 p-4"><div className="flex items-center gap-3 text-sm font-medium"><span className="grid size-7 place-items-center rounded-full bg-primary text-primary-foreground">1</span>点击下方按钮生成授权链接</div><Button type="button" className="h-10 w-fit px-4" onClick={() => oauth.mutate({ Name: accountName.trim(), Provider: provider, AuthMethod: geminiOAuth&&gemini.data?.automatic?"oauth":method, ProjectID: !gemini.data?.automatic&&method==="code_assist"?project.trim():"" },{onSuccess:v=>setOauthUrl(v.url??"")})} disabled={needsClient||waitingForClient||oauthDone||oauthFinish.isPending||oauth.isPending || !accountName}><Link2 size={20} />{oauth.isPending ? "生成中…" : "生成授权链接"}</Button>{oauthUrl && <a className="break-all text-blue-300 underline" href={oauthUrl} target="_blank" rel="noreferrer">在新标签页打开授权链接</a>}</section><section className="grid gap-3 rounded-lg border border-border bg-muted/20 p-4"><div className="flex items-center gap-3 text-sm font-medium"><span className="grid size-7 place-items-center rounded-full bg-primary text-primary-foreground">2</span>在浏览器中打开链接并完成授权</div><p className="text-sm text-muted-foreground">请在新标签页中打开授权链接，登录您的 {channel} 账户并授权。</p><div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-amber-800 dark:text-amber-200">{provider==="anthropic"?"授权后复制 Claude 页面显示的授权码，返回此处填写。":"请复制授权后的完整回调地址。若本地回调页面无法打开，仍可复制浏览器地址栏中的链接。"}</div></section><section className="grid gap-3 rounded-lg border border-border bg-muted/20 p-4"><div className="flex items-center gap-3 text-sm font-medium"><span className="grid size-7 place-items-center rounded-full bg-primary text-primary-foreground">3</span>输入授权链接或 Code</div><p className="text-sm text-muted-foreground">粘贴本次授权返回的完整链接或一次性授权码。</p><Label className="grid gap-2 text-sm"><span className="flex items-center gap-2"><KeyRound size={20} />授权链接或 Code</span><textarea value={oauthCallback} onChange={(e) => setOauthCallback(e.target.value)} rows={4} className="w-full rounded-md border border-input bg-background px-3 py-2 font-mono text-sm text-foreground" placeholder="粘贴完整回调 URL，或直接输入 Code" /></Label></section></div>}
+        </div>{step===2 && <div className="grid gap-5 rounded-xl border border-border bg-card p-5 text-foreground"><div className="flex items-center gap-3"><span className="grid size-12 place-items-center rounded-lg bg-primary text-primary-foreground"><Link2 size={24} /></span><div><h3 className="text-xl font-semibold">{channel} 账户授权</h3><p className="mt-1 text-sm text-muted-foreground">Authorization Method</p></div></div><p className="text-sm text-muted-foreground">请按照以下步骤完成 {channel} 账户的授权：</p><section className="grid gap-4 rounded-lg border border-border bg-muted/20 p-4"><div className="flex items-center gap-3 text-sm font-medium"><span className="grid size-7 place-items-center rounded-full bg-primary text-primary-foreground">1</span>点击下方按钮生成授权链接</div><Button type="button" className="h-10 w-fit px-4" onClick={() => {
+            try {
+              const Sale=buildSaleChoice(saleMode,saleModels,saleRate);
+              oauth.mutate({ Sale, Name: accountName.trim(), Provider: provider, AuthMethod: geminiOAuth&&gemini.data?.automatic?"oauth":method, ProjectID: !gemini.data?.automatic&&method==="code_assist"?project.trim():"" },{onSuccess:v=>setOauthUrl(v.url??"")});
+            } catch(error){setCredentialError((error as Error).message)}
+          }} disabled={needsClient||waitingForClient||oauthDone||oauthFinish.isPending||oauth.isPending || !accountName}><Link2 size={20} />{oauth.isPending ? "生成中…" : "生成授权链接"}</Button>{oauthUrl && <a className="break-all text-blue-300 underline" href={oauthUrl} target="_blank" rel="noreferrer">在新标签页打开授权链接</a>}</section><section className="grid gap-3 rounded-lg border border-border bg-muted/20 p-4"><div className="flex items-center gap-3 text-sm font-medium"><span className="grid size-7 place-items-center rounded-full bg-primary text-primary-foreground">2</span>在浏览器中打开链接并完成授权</div><p className="text-sm text-muted-foreground">请在新标签页中打开授权链接，登录您的 {channel} 账户并授权。</p><div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-amber-800 dark:text-amber-200">{provider==="anthropic"?"授权后复制 Claude 页面显示的授权码，返回此处填写。":"请复制授权后的完整回调地址。若本地回调页面无法打开，仍可复制浏览器地址栏中的链接。"}</div></section><section className="grid gap-3 rounded-lg border border-border bg-muted/20 p-4"><div className="flex items-center gap-3 text-sm font-medium"><span className="grid size-7 place-items-center rounded-full bg-primary text-primary-foreground">3</span>输入授权链接或 Code</div><p className="text-sm text-muted-foreground">粘贴本次授权返回的完整链接或一次性授权码。</p><Label className="grid gap-2 text-sm"><span className="flex items-center gap-2"><KeyRound size={20} />授权链接或 Code</span><textarea value={oauthCallback} onChange={(e) => setOauthCallback(e.target.value)} rows={4} className="w-full rounded-md border border-input bg-background px-3 py-2 font-mono text-sm text-foreground" placeholder="粘贴完整回调 URL，或直接输入 Code" /></Label></section></div>}
         {credentialError && <Notice title="请检查输入" error>{credentialError}</Notice>}
         {oauth.error && <Notice title="生成授权链接失败" error>{oauth.error.message}</Notice>}
         {oauthFinish.error && <Notice title="授权提交失败" error>{oauthFinish.error.message}</Notice>}
@@ -356,13 +384,17 @@ export function SupplierCenter({ id, name }: { id: number; name: string }) {
     refetchInterval: 30000,
     retry: false,
   });
+  function refreshCenter(){
+    void q.refetch();
+    void cache.invalidateQueries({queryKey:["sales",id]});
+  }
   const change = useMutation({
     mutationFn: ({ action, body }: { action: string; body: unknown }) =>
       api("center/" + action, body),
-    onSettled: () => q.refetch(),
+    onSettled: refreshCenter,
     onSuccess: (_, v) =>
       setNotice(
-        v.action === "finish" ? "授权成功，账号已暂停，请核对后启用。" : "",
+        v.action === "finish" ? "授权成功，请在账号列表和渠道托售中查看当前状态。" : "",
       ),
   });
   useEffect(() => {
@@ -394,7 +426,7 @@ export function SupplierCenter({ id, name }: { id: number; name: string }) {
           size="sm"
           variant="outline"
           disabled={q.isFetching}
-          onClick={() => q.refetch()}
+          onClick={refreshCenter}
         >
           <RefreshCw />
           刷新
@@ -405,7 +437,7 @@ export function SupplierCenter({ id, name }: { id: number; name: string }) {
       <Card className="min-w-0 gap-4">
         <CardHeader className="flex flex-wrap items-center justify-between gap-3">
           <CardTitle>算力账号 · {data.Accounts.length}</CardTitle>
-          <AddSource onChanged={()=>{void q.refetch();void cache.invalidateQueries({queryKey:["sales",id]})}} ollamaModels={data.OllamaModels} routes={data.Routes} providers={data.Providers ?? { openai: data.Enabled }} />
+          <AddSource onChanged={refreshCenter} ollamaModels={data.OllamaModels} routes={data.Routes} providers={data.Providers ?? { openai: data.Enabled }} />
         </CardHeader>
         <CardContent className="grid min-w-0 gap-3">
           <CardDescription>

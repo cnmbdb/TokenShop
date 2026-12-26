@@ -15,7 +15,7 @@ import {
 } from "./components/ui";
 import { useMutation } from "@tanstack/react-query";
 import { api } from "./identity";
-import { Button, Card, PageTitle, Badge } from "./components/ui";
+import { Button, Card, PageTitle, Badge, Switch } from "./components/ui";
 function Connection({ sub = false }: { sub?: boolean }) {
   const test = useMutation({
     mutationFn: () =>
@@ -70,17 +70,30 @@ function Connection({ sub = false }: { sub?: boolean }) {
     </Card>
   );
 }
+function CLPolicy(){
+ const q=useQuery({queryKey:["cl-policy"],queryFn:()=>api<{AutoAdmit:boolean}>("cl-policy"),retry:false});
+ const save=useMutation({mutationFn:(AutoAdmit:boolean)=>api("cl-policy",{AutoAdmit}),onSuccess:()=>q.refetch()});
+ if(q.isError)return <Notice error title="自动 CL 策略不可用">{q.error.message}</Notice>;
+ return <Card className="gap-2 p-5">
+  <label className="flex items-center justify-between gap-4 font-semibold">自动 CL · 新增托售账号自动准入
+   <Switch checked={q.data?.AutoAdmit??false} disabled={!q.data||save.isPending||q.isFetching} onCheckedChange={v=>save.mutate(v)}/>
+  </label>
+  <p className="text-sm text-muted-foreground">仅影响已审核供应商新添加的托售账号。关闭后仍自动建渠道和定价，需在算力池手动准入。已有渠道和官方后台手动添加的账号不受影响。</p>
+  {save.error&&<Notice error title="保存失败">{save.error.message}</Notice>}
+ </Card>
+}
 export function Integrations() {
   return (
     <>
       <PageTitle
         title="系统集成"
-        description="仅检查管理接口的读取权限，不创建渠道、不调用模型。"
+        description="检查上游连接和配置自动 CL 准入策略。"
       />
       <div className="grid gap-5 lg:grid-cols-2">
         <Connection sub />
         <Connection />
       </div>
+      <CLPolicy />
       <Bindings />
     </>
   );

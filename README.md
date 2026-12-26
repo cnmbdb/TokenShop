@@ -14,7 +14,7 @@ docker compose up -d --build --wait
 docker compose ps
 ```
 
-Docker Desktop 的 Containers 页面中，展开 **tokenshop-stack** 即可看到 TokenShop、Sub2API、New API、PostgreSQL 和两个 Redis，共 6 个容器。仓库根目录和 `deploy/` 的命令指向同一个项目，不会启动第二套服务。不要另加 `-p` 或设置不同的 `COMPOSE_PROJECT_NAME`，否则 Compose 会另建一套。
+Docker Desktop 的 Containers 页面中，展开 **tokenshop-stack** 即可看到 TokenShop、Sub2API、New API、PostgreSQL 和一个共享 Redis，共 5 个容器。仓库根目录和 `deploy/` 的命令指向同一个项目，不会启动第二套服务。不要另加 `-p` 或设置不同的 `COMPOSE_PROJECT_NAME`，否则 Compose 会另建一套。
 
 - TokenShop：http://127.0.0.1:5173
 - Sub2API：http://127.0.0.1:18080
@@ -172,3 +172,35 @@ Sub2API 0.2.30 可在未设置 SUB2API_ADMIN_API_KEY 时通过 SUB2API_ADMIN_JWT
 在开发机运行 `sh deploy/qa/relay.sh`。要求使用本项目的本机 Docker 网络、专用开发 Sub2API、有效的本机管理员 JWT、Python 3 和 Docker。脚本使用临时 PostgreSQL、官方 New API 镜像和模拟模型服务，经过 TokenShop 的真实 HTTP 处理器、队列、Sub2API 与 New API。仅模型响应是固定测试数据。开发 Sub2API 会产生测试用量与审计记录，测试结束后清理临时账号、服务用户和专属分组。不要在生产网络运行。
 
 检查项包括零余额拦截、平台准入、买家分组可见性、两档价格的实际扣额、改价异常下架、暂停恢复与删除。当前扣额断言以镜像默认 gpt-4o 基价为准，升级镜像后如官方定价变化，需要先核对基价。
+
+### 自动 CL
+
+在「系统集成」开启「自动 CL · 新增托售账号自动准入」需要算力池管理权限。默认关闭，不改变已有账号。仅已审核的供应商可在添加账号时选择：
+
+- 跟随平台规则。采用绑定完成时该供应商为该平台保存的默认托售规则。
+- 自动 CL 托售。填写模型和倍率，仅本账号生效，覆盖平台规则。
+- 仅绑定账号。即使平台已开启自动托售，本次也不创建渠道。
+
+在默认模式（TS_AUTO_PROVISION 留空）使用此功能。管理员须配置两个上游的管理凭据，并为专属服务用户设置合理的初始内部额度或手动分配。零余额不会上架。手动管理仍使用两个上游各自的官方后台。请勿将测试凭据复制到生产环境。
+
+用 `TS_DIRECT_CL=1 sh deploy/qa/relay.sh` 验证自动准入分支。该测试在一次性测试数据库开启策略，并给新建测试服务用户分配 0.05 内部额度。默认的 `sh deploy/qa/relay.sh` 验证手动准入和零余额拦截。两者均使用普通会员提交申请，由独立管理员审核。
+
+前端托售表单回归：在 Node.js 22+ 环境运行 `cd apps/admin && npm ci && npm test`，覆盖继承规则、仅绑定、独立定价以及无效模型和倍率，避免错误配置进入授权和创建渠道流程。
+## New API 用户目录与单点登录（本机 dev）
+
+账号管理中显示 New API 用户 ID、用户名、邮箱、状态、TokenShop 关联 ID。配置 `NEW_API_URL`、`NEW_API_USER_ID`、`NEW_API_ACCESS_TOKEN` 后每五分钟自动同步，也可由账号管理员手动触发。分页不完整或授权失败时保留上一次完整快照，并显示失败原因。不会同步密码、余额、角色或权限。
+
+### 单点登录配置
+
+- `SSO_CLIENT_ID`：例如 tokenshop-local；`SSO_CLIENT_SECRET`：至少 32 字符随机密钥，仅保存在服务端。
+- `SSO_REDIRECT_URI`：New API 的精确公开回调，如 `http://127.0.0.1:13000/oauth/tokenshop`。
+- 在官方 New API 根管理员后台创建自定义 OAuth 提供商，Slug 为 tokenshop，ServerAddress 与回调的 origin 一致；授权地址为浏览器可达的 TokenShop `/api/sso/authorize`，令牌地址和用户信息地址分别为容器内 TokenShop `/api/sso/token`、`/api/sso/userinfo`。用户 ID 字段 id，邮箱 email，用户名 username。客户端密钥保存在服务端。
+- TokenShop 账号菜单的「前往 New API」直接开始官方授权码流程。首次 OAuth 登录可由 New API 按其注册政策创建会员；已有 New API 账号要先通过官方安全设置绑定 TokenShop，避免按邮箱误合并或重复建号。
+- 同一可信主机名（本机 127.0.0.1，不同端口）可显式设置 `SSO_SHARED_BROWSER=1`。New API 已登录时打开 TokenShop 会自动经官方刷新接口验证会话并安全关联普通会员；也可手动选择 New API 登录。仅转发本浏览器的 New API HttpOnly 刷新 Cookie，不跨站复制凭据，不导入管理员权限。无现有关联的 New API 账号使用独立占位邮箱建普通会员；已有 TokenShop 会员可主动关联。管理员仍使用 TokenShop 原有登录流程。退出 TokenShop 后不会自动重新登录，须明确选择登录。独立域名无法共享宿主 Cookie，因此反向自动登录仅在同主机名配置启用；不同域名通过统一 OAuth 登录入口，生产需独立安全设计。
+- 本机允许回环 HTTP，生产必须使用 HTTPS。固定 New API 实例、客户端 ID 与回调地址；改变实例或回调时不要复用旧的身份关联。正式部署前先备份并验证迁移。
+
+### 本机真实镜像联调
+
+运行 `bash deploy/qa/sso.sh`（Mac Docker Desktop、Python 3）。脚本使用现有官方 New API 镜像，创建独立临时网络、PostgreSQL 和 New API 实例及测试账号，检查两方向的真实会话、同一身份、原生回跳、目录同步、未登录和跨站拦截；测试完成自动清理临时容器，不启动生产服务。需要本机 5173 和 13001 端口空闲。
+
+可选真实 Chrome UI 验证：使用本机已安装的 Chrome 和 playwright-core，设置 `SSO_BROWSER_QA=1`（如需指定模块路径使用 PLAYWRIGHT_CORE），再运行上述脚本。

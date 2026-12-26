@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
@@ -73,7 +74,7 @@ func testIdentity(t *testing.T, live bool) {
 	}
 	login := func(body string) *http.Cookie {
 		c := call(nil, "login", body, 204).Result().Cookies()[0]
-		if !c.Secure || !c.HttpOnly || c.SameSite != http.SameSiteStrictMode {
+		if !c.Secure || !c.HttpOnly || c.SameSite != http.SameSiteLaxMode {
 			t.Fatal("cookie flags")
 		}
 		return c
@@ -526,7 +527,94 @@ func testIdentity(t *testing.T, live bool) {
 			t.Fatal("pause retry failed")
 		}
 	})
+	t.Run("SaleRecovery", func(t *testing.T) {
+		for _, fixture := range []struct {
+			stage, age, want string
+			channel          int64
+		}{
+			{"ready", "10 minutes", "queued", 5010}, {"channel", "10 minutes", "review", 5011}, {"channel", "1 minute", "provisioning", 5012},
+		} {
+			var id int64
+			err := scoped.QueryRow(`INSERT INTO supplier_resources(owner_id,name,group_id,status,upstream_id,service_user_id,key_id,channel_id,automatic,stage)
+ VALUES(2,'recovery',$1,'paused',$1,$1,$1,$1,true,$2) RETURNING id`, fixture.channel, fixture.stage).Scan(&id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = scoped.Exec(`INSERT INTO sale_listings(resource_id,owner_id,enabled,models,ratio,phase,updated_at) VALUES($1,2,true,'demo',1,'provisioning',now()-$2::interval)`, id, fixture.age); err != nil {
+				t.Fatal(err)
+			}
+			for i := 0; i < 2; i++ {
+				if err = a.recoverSales(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var phase string
+			if err = scoped.QueryRow("SELECT phase FROM sale_listings WHERE resource_id=$1", id).Scan(&phase); err != nil || phase != fixture.want {
+				t.Fatal(phase, err)
+			}
+		}
+	})
+	t.Run("SaleOwnerIsolation", func(t *testing.T) {
+		call(nil, "sales", "", 401)
+		call(memberCookie, "cl-policy", "", 403)
+		call(memberCookie, "cl-policy", `{"AutoAdmit":true}`, 403)
+		call(admin, "cl-policy", `{"AutoAdmit":true}`, 204)
+		if !strings.Contains(call(admin, "cl-policy", "", 200).Body.String(), `"AutoAdmit":true`) {
+			t.Fatal("auto-admit policy not saved")
+		}
+		call(admin, "sales", "", 403)
+		if _, err := scoped.Exec(`INSERT INTO suppliers(user_id,name,description,status) VALUES(1,'other supplier','test','approved')`); err != nil {
+			t.Fatal(err)
+		}
+		var rid int64
+		if err := scoped.QueryRow(`INSERT INTO supplier_resources(owner_id,name,group_id,status,stage) VALUES(1,'private-sale',0,'paused','ready') RETURNING id`).Scan(&rid); err != nil {
+			t.Fatal(err)
+		}
+		call(admin, "sales", `{"Provider":"openai","Models":"owner-model","Ratio":1.25,"Enabled":true}`, 204)
+		call(memberCookie, "sales", `{"Provider":"openai","Models":"member-model","Ratio":0.85,"Enabled":true}`, 204)
+		for _, choice := range []struct {
+			raw     any
+			enabled bool
+			models  string
+		}{
+			{nil, true, "member-model"}, {`{"Enabled":false}`, false, ""}, {`{"Enabled":true,"Models":"override","Ratio":1.1}`, true, "override"},
+		} {
+			var resource int64
+			if err := scoped.QueryRow(`INSERT INTO supplier_resources(owner_id,name,group_id,status,stage,sale_choice) VALUES(2,'policy-test',0,'checking','pause',$1) RETURNING id`, choice.raw).Scan(&resource); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := scoped.Exec("UPDATE supplier_resources SET status='paused',stage='ready' WHERE id=$1", resource); err != nil {
+				t.Fatal(err)
+			}
+			var admitted bool
+			var models string
+			if err := scoped.QueryRow("SELECT pool_enabled,coalesce(s.models,'') FROM supplier_resources r LEFT JOIN sale_listings s ON r.id=s.resource_id WHERE r.id=$1", resource).Scan(&admitted, &models); err != nil || admitted != choice.enabled || models != choice.models {
+				t.Fatal("policy mismatch", admitted, models, err)
+			}
+		}
+		call(admin, "cl-policy", `{"AutoAdmit":false}`, 204)
+		call(admin, "sales", fmt.Sprintf(`{"ID":%d,"Models":"private-model","Ratio":1.25,"Enabled":true}`, rid), 204)
+		call(memberCookie, "sales", fmt.Sprintf(`{"ID":%d,"Models":"member-model","Ratio":0.01,"Enabled":false}`, rid), 409)
+		memberData := call(memberCookie, "sales", "", 200).Body.String()
+		if strings.Contains(memberData, "private-sale") || strings.Contains(memberData, "owner-model") || strings.Contains(memberData, "private-model") || !strings.Contains(memberData, "member-model") {
+			t.Fatal("supplier data isolation failed")
+		}
+		var view struct{ Defaults, Accounts []sale }
+		if err := json.Unmarshal(call(admin, "sales", "", 200).Body.Bytes(), &view); err != nil || len(view.Defaults) != 1 || view.Defaults[0].Models != "owner-model" || len(view.Accounts) != 1 || view.Accounts[0].ID != rid || view.Accounts[0].Ratio != 1.25 || !view.Accounts[0].Enabled {
+			t.Fatal("other supplier changed owner pricing")
+		}
+		for _, bad := range []string{
+			`{"Provider":"openai","Models":"a","Ratio":0}`,
+			`{"Provider":"openai","Models":"a","Ratio":101}`,
+			`{"Provider":"openai","Models":"a","Ratio":1,"Owner":1}`,
+			`{"Provider":"openai","Models":"a","Ratio":1,"Channel":900,"Listed":true}`,
+		} {
+			call(memberCookie, "sales", bad, 400)
+		}
+	})
 	review(4, "suspended", "check", 204)
+	call(memberCookie, "sales", "", 403)
+	call(memberCookie, "sales", `{"Provider":"openai","Models":"a","Ratio":1}`, 403)
 	call(memberCookie, "center/enable", `{"ID":1}`, 403)
 	apply(5, 409)
 	review(5, "approved", "", 204)

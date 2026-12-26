@@ -71,7 +71,7 @@ func (a *app) cookie(w http.ResponseWriter, s string) {
 	if s == "" {
 		age = -1
 	}
-	http.SetCookie(w, &http.Cookie{Name: "ts_session", Path: "/", Value: s, HttpOnly: true, Secure: a.secure, SameSite: http.SameSiteStrictMode, MaxAge: age})
+	http.SetCookie(w, &http.Cookie{Name: "ts_session", Path: "/", Value: s, HttpOnly: true, Secure: a.secure, SameSite: http.SameSiteLaxMode, MaxAge: age})
 }
 func respond(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
@@ -265,6 +265,14 @@ func (a *app) handler() http.Handler {
 		a.cookie(w, "")
 		w.WriteHeader(204)
 	})
+	m.HandleFunc("GET /api/sso/authorize", a.ssoAuthorize)
+	m.HandleFunc("POST /api/sso/token", a.ssoToken)
+	m.HandleFunc("GET /api/sso/userinfo", a.ssoUserinfo)
+	m.HandleFunc("GET /api/newapi-directory", a.guard("users.read", a.directory))
+	m.HandleFunc("POST /api/newapi-directory", a.guard("users.manage", a.refreshDirectory))
+	m.HandleFunc("GET /api/sso/config", a.ssoConfig)
+	m.HandleFunc("POST /api/sso/open", a.ssoOpen)
+	m.HandleFunc("POST /api/user/auth/tokenshop", a.newAPIBrowserSSO)
 	m.HandleFunc("GET /api/me", a.guard("", func(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u User) { respond(w, u) }))
 	m.HandleFunc("POST /api/password", a.guard("", a.password))
 	m.HandleFunc("GET /api/demo/verify", a.guard("verify.read", func(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u User) { preview(w, r) }))
@@ -277,6 +285,8 @@ func (a *app) handler() http.Handler {
 	m.HandleFunc("POST /api/integrations/{provider}", a.guard("integrations.manage", probeIntegration))
 	m.HandleFunc("GET /api/roles", a.guard("roles.manage", listRoles))
 	m.HandleFunc("POST /api/roles", a.guard("roles.manage", saveRole))
+	m.HandleFunc("GET /api/cl-policy", a.guard("pool.manage", clPolicy))
+	m.HandleFunc("POST /api/cl-policy", a.guard("pool.manage", clPolicy))
 	m.HandleFunc("GET /api/sales", a.guard("", a.sales))
 	m.HandleFunc("POST /api/sales", a.guard("", a.sales))
 	m.HandleFunc("GET /api/center", a.guard("", a.center))
@@ -288,7 +298,7 @@ func (a *app) handler() http.Handler {
 	m.HandleFunc("GET /api/audit", a.guard("audit.read", history))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		if r.Method != "GET" && (r.Header.Get("Origin") != a.origin || r.Header.Get("Content-Type") != "application/json") {
+		if r.Method != "GET" && r.URL.Path != "/api/sso/token" && (r.Header.Get("Origin") != a.origin || r.Header.Get("Content-Type") != "application/json") {
 			fail(w, 403, "请从配置的站点发起请求")
 			return
 		}
@@ -327,6 +337,7 @@ func main() {
 		log.Fatal("set APP_ORIGIN to HTTPS origin or http://127.0.0.1:5173")
 	}
 	a := app{db, origin, secure}
+	go a.directoryWorker()
 	go a.monitor()
 	go a.saleWorker(context.Background())
 	listen := "127.0.0.1:8080"

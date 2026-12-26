@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"regexp"
@@ -90,7 +91,11 @@ func (a *app) sales(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u User) 
 		respond(w, out)
 		return
 	}
-	var v sale
+	var v struct {
+		ID       int64
+		Provider string
+		saleChoice
+	}
 	if !decode(w, r, &v) {
 		return
 	}
@@ -139,8 +144,31 @@ func (a *app) sales(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u User) 
 	w.WriteHeader(204)
 }
 
+// Recover the gap left by older releases after binding. A partially recorded
+// upstream creation is ambiguous, so never replay non-idempotent requests.
+func (a *app) recoverSales(ctx context.Context) error {
+	_, err := a.db.ExecContext(ctx, `WITH stale AS (
+ SELECT s.resource_id, (r.automatic AND r.stage='ready' AND r.status IN ('active','paused')
+ AND r.channel_id>0 AND r.group_id>0 AND r.upstream_id>0 AND r.key_id>0 AND r.service_user_id>0) AS bound
+ FROM sale_listings s JOIN supplier_resources r ON r.id=s.resource_id
+ WHERE s.phase='provisioning' AND s.updated_at < now()-interval '5 minutes'
+ FOR UPDATE OF r,s SKIP LOCKED
+ )
+ UPDATE sale_listings s SET phase=CASE WHEN stale.bound THEN 'queued' ELSE 'review' END,
+ issue=CASE WHEN stale.bound THEN '' ELSE '开通中断，请管理员核对已创建的分组、密钥和渠道，勿重复添加' END,
+ updated_at=now() FROM stale WHERE stale.resource_id=s.resource_id`)
+	return err
+}
+
 func (a *app) saleWorker(ctx context.Context) {
+	var nextRecovery time.Time
 	for ctx.Err() == nil {
+		if time.Now().After(nextRecovery) {
+			if err := a.recoverSales(ctx); err != nil && ctx.Err() == nil {
+				log.Print("sale recovery scan failed")
+			}
+			nextRecovery = time.Now().Add(time.Minute)
+		}
 		var id int64
 		err := a.db.QueryRowContext(ctx, `SELECT s.resource_id FROM sale_listings s JOIN supplier_resources r ON r.id=s.resource_id WHERE s.phase='queued' AND r.stage='ready' AND r.status IN ('active','paused') ORDER BY s.updated_at LIMIT 1`).Scan(&id)
 		if err != nil {
@@ -210,7 +238,7 @@ func (a *app) syncSale(id int64) {
 			return
 		}
 		if e = a.bindSale(ctx, id, owner, account, v.Provider, v.Models); e != nil {
-			a.db.Exec("UPDATE sale_listings SET phase='review',issue=$2 WHERE resource_id=$1", id, e.Error())
+			a.db.Exec("UPDATE sale_listings SET phase='review',issue=$2,updated_at=now() WHERE resource_id=$1 AND phase='provisioning'", id, e.Error())
 			return
 		}
 		return
@@ -290,9 +318,35 @@ func (a *app) bindSale(ctx context.Context, id, owner, account int64, p, models 
 	if e = a.createRoute(ctx, id, owner, g.Data.ID, p, name, models, stage); e != nil {
 		return errors.New("专属密钥或渠道创建失败，请管理员核对进度")
 	}
-	_, e = a.db.Exec("UPDATE sale_listings SET phase='queued' WHERE resource_id=$1", id)
-	if e != nil {
-		return unavailable
-	}
 	return nil
+}
+
+type saleChoice struct {
+	Enabled bool
+	Models  string
+	Ratio   float64
+}
+
+func clPolicy(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u User) {
+	var v struct{ AutoAdmit *bool }
+	if r.Method == "GET" {
+		if err := tx.QueryRow("SELECT auto_admit FROM cl_policy WHERE singleton").Scan(&v.AutoAdmit); err != nil {
+			internal(w, err)
+			return
+		}
+		respond(w, v)
+		return
+	}
+	if !decode(w, r, &v) {
+		return
+	}
+	if v.AutoAdmit == nil {
+		fail(w, 400, "请选择自动准入策略")
+		return
+	}
+	_, err := tx.Exec("UPDATE cl_policy SET auto_admit=$1 WHERE singleton", *v.AutoAdmit)
+	if err == nil {
+		err = audit(tx, u.ID, "自动 CL 准入", fmt.Sprint(*v.AutoAdmit))
+	}
+	done(w, tx, err)
 }
