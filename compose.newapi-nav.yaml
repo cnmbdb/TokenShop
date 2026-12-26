@@ -1,0 +1,10 @@
+# Optional local gateway; keeps New API's public browser origin at :13000,
+# while the official New API service remains unchanged on the private network.
+services:
+  new-api:
+    ports: !override []
+  tokenshop:
+    environment:
+      NEW_API_WEB_ORIGIN: http://127.0.0.1:13000
+    ports:
+      - "127.0.0.1:13000:8081"

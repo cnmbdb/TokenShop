@@ -219,3 +219,13 @@ TokenShop 自带 Go 邮件驱动与 PostgreSQL 发信队列，直接调用 Resen
 队列使用 AES-GCM 加密临时内容，发送后清除内容，验证码校验仅保存 HMAC。瞬时错误最多尝试 3 次，通过 Resend Idempotency-Key 防重复；邮件日志保留 30 天。保留数据库备份与对应的服务加密密钥，避免恢复后无法解密。关闭邮件不影响已有密码登录。
 
 本地测试：`npm test` / `npm run build`（apps/admin），Go 测试使用独立 PostgreSQL `TEST_DATABASE_URL`；`PLAYWRIGHT_CORE=/path/to/playwright-core bash deploy/qa/mail.sh` 使用临时 PostgreSQL、真实 Chrome 和仅在 Go 测试二进制存在的模拟 Resend HTTP 服务测试注册、找回密码、管理员设置及发信记录。不会发送真实邮件或修改正式容器。
+
+## New API 导航扩展（TokenShop 内置插件）
+
+TokenShop 管理后台 → 插件管理 → New API 导航扩展：默认关闭，可配置最多 12 个菜单（名称、URL、单项启停、排序、新窗口及登录后显示），初始建议项为「加入托售 Token」，地址使用当前 TokenShop 的 `APP_ORIGIN`。启用后在 New API 的原生顶部导航中显示；Root 用户从「系统设置 → 站点与品牌 → 顶部导航」也可编辑同一菜单配置。关闭后网页不再注入脚本，原有配置保留。使用同一份数据库配置及版本控制，跨后台保存冲突不会覆盖；普通会员无法编辑。登录后显示仅为界面提示，不能作为访问控制。
+
+- **不新增容器，不修改 New API 源码、内置静态资源、数据库或镜像。** TokenShop 可选启动第二个端口 `8081`，使用现有 `NEW_API_URL` 作为固定上游。只向成功的 HTML 文档响应插入同源 CSS/JS，JSON、API 请求和 SSE 不注入；不会放宽上游 CSP。浏览器中采用原生导航 DOM 结构适配，官方大版本改版后需重跑 QA，未知结构不强行改写。
+- **本机开发：** `docker compose --env-file deploy/.env -f deploy/compose.yaml -f compose.dev-web.yaml -f compose.newapi-nav.yaml up -d --build`。TokenShop 仍在 5173（Vite），New API 浏览器入口仍在 13000，转发到 TokenShop 的 8081；New API 原容器只在 Docker 内网监听 3000。撤销 overlay 并重新应用原 compose 即可恢复原端口。既有数据库、镜像和卷保留。
+- **Railway 默认不改变现有路由。** 要上线此功能需单独配置 `NEW_API_WEB_ORIGIN` 为 New API 浏览器的固定 HTTPS origin，设置新网页入口到 TokenShop 8081（不与普通 TokenShop 8080 混用），同时验证原生 New API 安全 Cookie（HTTPS 环境须安全 Cookie）、限流、WebSocket/SSE、站点域名及认证回跳。建议独立网页域名验证后再迁移旧入口；已有 New API 客户端 API 地址可继续直接走官方服务。**不要因为镜像升级就自动迁移公网域名。** 回滚可关闭插件或恢复原网页入口。
+- 认证：New API 编辑区块通过原生 HttpOnly 刷新会话及 Root 角色校验，不把 TokenShop 管理密钥公开到浏览器；修改必须来自固定同源，两个后台均做 URL 校验与配置版本检查。页面链接不跨域传送 Token 或 Cookie；不同域名之间的免登录仍按单独的 OAuth 安全设计处理。
+- 验证：`server/newapi_navigation_test.go` 覆盖开关、HTML/SSE、Cookie 隔离、版本冲突、普通用户拒绝和管理员保存。提供 `deploy/qa/newapi_navigation_browser.cjs`，在隔离联调环境中启动官方 New API、TokenShop 和代理后，设置 `QA_SHOP_ORIGIN`、`QA_NEW_ORIGIN`、已初始化的测试 Root 密码 `QA_SHOP_ADMIN_PASSWORD`/`QA_NEW_ROOT_PASSWORD` 与 `PLAYWRIGHT_CORE`、`CHROME_PATH` 运行；使用独立测试账号及数据库。

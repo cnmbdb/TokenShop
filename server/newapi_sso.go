@@ -276,7 +276,7 @@ func (a *app) newAPIBrowserSSO(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.Mode == "open" {
 		if id != current {
-			fail(w, 409, "当前 New API 会话与 TokenShop 账号不一致")
+			fail(w, 409, "当前浏览器的 New API 账号未与此 TokenShop 账号关联。请先关联当前 New API 账号，或在 New API 切换到正确账号。")
 			return
 		}
 	}

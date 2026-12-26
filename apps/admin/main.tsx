@@ -29,6 +29,7 @@ const Pool = lazy(() => import("./pool").then((m) => ({ default: m.Pool })));
 const Verify = lazy(() => import("./verify").then((m) => ({ default: m.Verify })));
 const Integrations = lazy(() => import("./integrations").then((m) => ({ default: m.Integrations })));
 const MailSettings = lazy(() => import("./mail-settings").then(m=>({default:m.MailSettings})));
+const ExtensionSettings = lazy(() => import("./extension-settings").then(m=>({default:m.ExtensionSettings})));
 const Gallery = lazy(() => import("./gallery").then((m) => ({ default: m.Gallery })));
 const menus = [
   {
@@ -55,6 +56,7 @@ const menus = [
     perm: "integrations.manage",
   },
   { perm: "mail.manage", id: "mail", name: "邮件设置", icon: Mail },
+  { perm: "extensions.manage", id: "extensions", name: "插件管理", icon: Blocks },
   { perm: "roles.manage", id: "components", name: "组件库", icon: Blocks },
 ];
 function usePreference(key: string) {
@@ -223,6 +225,8 @@ function App({ user }: { user: User }) {
             <Suppliers user={user} review />
           ) : page.id === "mail" ? (
             <MailSettings />
+          ) : page.id === "extensions" ? (
+            <ExtensionSettings />
           ) : page.id === "integrations" ? (
             <Integrations />
           ) : ["users", "roles", "audit"].includes(page.id) ? (

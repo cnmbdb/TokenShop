@@ -51,6 +51,7 @@ const grants: Record<string, string> = {
   "pool.manage": "管理算力资源池",
   "suppliers.review": "供应商审核",
   "mail.manage": "邮件设置",
+  "extensions.manage": "插件管理",
 };
 export class AccountReviewRequired extends Error {}
 
@@ -146,7 +147,7 @@ async function sharedLogin(){
 }
 async function jumpNewAPI(config:SSOConfig){
   if(config.SharedBrowser){
-    try{const result=await browserSSO("open");if(result){location.assign(result.URL);return;}}catch(e){if(![401,409].includes((e as {status:number}).status))throw e;}
+    try{const result=await browserSSO("open");if(result){location.assign(result.URL);return;}}catch(e){if((e as {status:number}).status!==401)throw e;}
   }
   const result=await api<{URL:string}>("sso/open",{});
   location.assign(result.URL);
@@ -261,7 +262,7 @@ export function Account({ user }: { user: User }) {
           {config.data?.SharedBrowser&&user.RoleID===1&&<DropdownMenuItem disabled={link.isPending} onSelect={(event)=>{event.preventDefault();link.mutate();}}><Link2/>关联当前 New API 账号</DropdownMenuItem>}
           {jump.error&&<DropdownMenuLabel className="text-xs text-destructive whitespace-normal">{jump.error.message}</DropdownMenuLabel>}
           {link.error&&<DropdownMenuLabel className="text-xs text-destructive whitespace-normal">{link.error.message}</DropdownMenuLabel>}
-          {link.isSuccess&&<DropdownMenuLabel className="text-xs">已关联当前 New API 账号</DropdownMenuLabel>}
+          {link.isSuccess&&<DropdownMenuLabel className="text-xs">已关联当前 New API 账号。首次关联后，请在 New API 的账号安全设置中绑定 TokenShop，以便 New API 会话过期后也能免登录。</DropdownMenuLabel>}
           <DropdownMenuSeparator />
           {mail.data?.Enabled&&<DropdownMenuItem disabled={user.EmailVerified} onSelect={()=>{setCurrent("");requestVerify.reset();verify.reset();setVerifyOpen(true);}}>{user.EmailVerified?"邮箱已验证":"验证邮箱"}</DropdownMenuItem>}
           <DropdownMenuItem onSelect={() => { change.reset(); setPasswordOpen(true); }}>
