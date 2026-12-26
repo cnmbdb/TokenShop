@@ -75,6 +75,8 @@ services:
       SQL_DSN: postgresql://newapi:${NEW_DB:?}@postgres:5432/newapi?sslmode=disable
       REDIS_CONN_STRING: redis://:${SUB_CACHE:?}@redis:6379/1
       SESSION_SECRET: ${SESSION_SECRET:?}
+      UMAMI_WEBSITE_ID: ${UMAMI_WEBSITE_ID:-}
+      UMAMI_SCRIPT_URL: ${UMAMI_SCRIPT_URL:-}
   tokenshop:
     container_name: tokenshop-stack-tokenshop
     <<: *base
@@ -94,6 +96,7 @@ services:
       SSO_SHARED_BROWSER: ${SSO_SHARED_BROWSER:-}
       NEW_API_URL: http://new-api:3000
       NEW_API_WEB_ORIGIN: ${NEW_API_WEB_ORIGIN:-}
+      NEW_API_SCRIPT_ORIGIN: ${NEW_API_SCRIPT_ORIGIN:-}
       SUB2API_ADMIN_API_KEY: ${SUB2API_ADMIN_API_KEY:-}
       SUB2API_ADMIN_JWT: ${SUB2API_ADMIN_JWT:-}
       TS_SERVICE_INITIAL_BALANCE: ${TS_SERVICE_INITIAL_BALANCE:-0}
