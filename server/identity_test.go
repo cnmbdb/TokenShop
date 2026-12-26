@@ -91,6 +91,8 @@ func testIdentity(t *testing.T, live bool) {
 	}
 	call(memberCookie, "provisioning", "", 403)
 	call(memberCookie, "integrations/new-api", "{}", 403)
+	call(nil, "sale-connections", "", 401)
+	call(memberCookie, "sale-connections", "", 403)
 	call(memberCookie, "users", `{"ID":2,"RoleID":2,"Enabled":true}`, 403)
 	admin := login(`{"Email":"owner@example.test","Password":"owner-test-pass"}`)
 	call(memberCookie, "suppliers", "", 403)
@@ -117,6 +119,37 @@ func testIdentity(t *testing.T, live bool) {
 	review(1, "approved", "", 409)
 	call(memberCookie, "center", "", 403)
 	review(3, "approved", "", 204)
+	if !live {
+		t.Run("SupplierConnectionStatus", func(t *testing.T) {
+			mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v1/admin/groups/all":
+					if r.Header.Get("x-api-key") != "sub-mock-key" {
+						t.Error("missing service authentication")
+					}
+					fmt.Fprint(w, `{"code":0,"data":[]}`)
+				case "/api/channel/":
+					if r.Header.Get("Authorization") != "Bearer new-mock-key" || r.Header.Get("New-Api-User") != "7" {
+						t.Error("missing New API authentication")
+					}
+					fmt.Fprint(w, `{"success":true,"data":{"items":[],"total":0}}`)
+				default:
+					t.Error("unexpected endpoint")
+					w.WriteHeader(404)
+				}
+			}))
+			defer mock.Close()
+			t.Setenv("SUB2API_URL", mock.URL)
+			t.Setenv("SUB2API_ADMIN_API_KEY", "sub-mock-key")
+			t.Setenv("NEW_API_URL", mock.URL)
+			t.Setenv("NEW_API_USER_ID", "7")
+			t.Setenv("NEW_API_ACCESS_TOKEN", "new-mock-key")
+			body := call(memberCookie, "sale-connections", "", 200).Body.String()
+			if strings.Count(body, "已连接") != 2 || strings.Contains(body, "mock-key") || strings.Contains(body, mock.URL) {
+				t.Fatal("invalid sanitized connection status")
+			}
+		})
+	}
 	if live {
 		checkSub2API(t, scoped, func(action, body string) (int, string) {
 			req := httptest.NewRequest("POST", "/api/center/"+action, strings.NewReader(body))

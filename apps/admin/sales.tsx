@@ -49,6 +49,25 @@ function Editor({value,locked,refresh}:{value:Config;locked:boolean;refresh:()=>
    </div>
  </form>
 }
+function ConnectionStatus(){
+ const q=useQuery({
+   queryKey:["sale-connections"],
+   queryFn:()=>api<Record<"sub2api"|"newapi",{Status:string;Ms:number}>>("sale-connections"),
+   retry:false,refetchInterval:60000
+ });
+ return <div className="grid gap-3 sm:grid-cols-2">
+  {([["Sub2API","sub2api"],["New API","newapi"]] as const).map(([name,key])=>{
+    const status=q.data?.[key];
+    return <Card key={name} className="gap-2 p-3">
+      <div className="flex items-center justify-between gap-2"><strong className="text-sm">{name}</strong>
+      <Badge tone={q.isPending?"neutral":q.isError?"danger":status?.Status==="已连接"?"success":"warning"}>
+        {q.isPending?"检查中":q.isError?"检查失败":status?.Status}
+      </Badge></div>
+      {status&&<span className="text-xs text-muted-foreground">{status.Ms} ms</span>}
+    </Card>
+  })}
+ </div>;
+}
 export function Sales({owner,platforms}:{owner:number;platforms:readonly Platform[]}){
  const [platform,select]=useState("openai");
  const [editing,edit]=useState(0);
@@ -61,7 +80,7 @@ export function Sales({owner,platforms}:{owner:number;platforms:readonly Platfor
  return <Card className="min-w-0 gap-4">
    <CardHeader className="flex items-center justify-between"><CardTitle>渠道托售与定价</CardTitle><Button size="sm" variant="outline" onClick={()=>q.refetch()}><RefreshCw/>刷新</Button></CardHeader>
    <CardContent className="grid min-w-0 gap-4">
-     {!Configured&&<Notice title="New API 尚未连接">可保存规则，上架前需管理员配置 New API 管理凭据。</Notice>}
+     <ConnectionStatus/>
      <Tabs defaultValue="list" className="min-w-0 gap-4">
        <TabsList><TabsTrigger value="list"><Store/>托售账号 · {Accounts.filter(v=>v.Listed).length}/{Accounts.length}</TabsTrigger><TabsTrigger value="rules"><SlidersHorizontal/>自动托售</TabsTrigger></TabsList>
        <TabsContent value="list" className="grid min-w-0 gap-3">
