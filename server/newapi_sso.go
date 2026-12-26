@@ -128,6 +128,7 @@ type newAPIBrowserUser struct {
 	Username string
 	Email    string
 	Status   int
+	Role     int
 }
 type newAPIBinding struct {
 	Slug    string `json:"provider_slug"`
@@ -325,7 +326,7 @@ func (a *app) newAPIBrowserSSO(w http.ResponseWriter, r *http.Request) {
 	}
 	session := hex.EncodeToString(random(32))
 	if _, e = tx.Exec("UPDATE users SET last_login=now() WHERE id=$1", id); e == nil {
-		_, e = tx.Exec("INSERT INTO sessions VALUES($1,$2,now()+interval '12 hours')", digest(session), id)
+		_, e = tx.Exec("INSERT INTO sessions(digest,user_id,expires) VALUES($1,$2,now()+interval '12 hours')", digest(session), id)
 	}
 	if e == nil {
 		e = audit(tx, id, "New API 单点登录", fmt.Sprintf("New API #%d", upstream.ID))

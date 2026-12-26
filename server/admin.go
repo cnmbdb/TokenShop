@@ -103,6 +103,10 @@ func saveUser(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u User) {
 	var e error
 	var email, action, detail string
 	if in.ID == 0 {
+		if federatedMode() {
+			fail(w, 403, "请在 New API 创建用户，再由 TokenShop 分配业务权限")
+			return
+		}
 		email = normalize(in.Email)
 		if email == "" || !validPassword(in.Password) || in.RoleID <= 0 || in.Revoke {
 			fail(w, 400, "请检查邮箱、角色及密码长度")
