@@ -74,7 +74,7 @@ func testIdentity(t *testing.T, live bool) {
 	}
 	login := func(body string) *http.Cookie {
 		c := call(nil, "login", body, 204).Result().Cookies()[0]
-		if !c.Secure || !c.HttpOnly || c.SameSite != http.SameSiteStrictMode {
+		if !c.Secure || !c.HttpOnly || c.SameSite != http.SameSiteLaxMode {
 			t.Fatal("cookie flags")
 		}
 		return c

@@ -186,3 +186,21 @@ Sub2API 0.2.30 可在未设置 SUB2API_ADMIN_API_KEY 时通过 SUB2API_ADMIN_JWT
 用 `TS_DIRECT_CL=1 sh deploy/qa/relay.sh` 验证自动准入分支。该测试在一次性测试数据库开启策略，并给新建测试服务用户分配 0.05 内部额度。默认的 `sh deploy/qa/relay.sh` 验证手动准入和零余额拦截。两者均使用普通会员提交申请，由独立管理员审核。
 
 前端托售表单回归：在 Node.js 22+ 环境运行 `cd apps/admin && npm ci && npm test`，覆盖继承规则、仅绑定、独立定价以及无效模型和倍率，避免错误配置进入授权和创建渠道流程。
+## New API 用户目录与单点登录（本机 dev）
+
+账号管理中显示 New API 用户 ID、用户名、邮箱、状态、TokenShop 关联 ID。配置 `NEW_API_URL`、`NEW_API_USER_ID`、`NEW_API_ACCESS_TOKEN` 后每五分钟自动同步，也可由账号管理员手动触发。分页不完整或授权失败时保留上一次完整快照，并显示失败原因。不会同步密码、余额、角色或权限。
+
+### 单点登录配置
+
+- `SSO_CLIENT_ID`：例如 tokenshop-local；`SSO_CLIENT_SECRET`：至少 32 字符随机密钥，仅保存在服务端。
+- `SSO_REDIRECT_URI`：New API 的精确公开回调，如 `http://127.0.0.1:13000/oauth/tokenshop`。
+- 在官方 New API 根管理员后台创建自定义 OAuth 提供商，Slug 为 tokenshop，ServerAddress 与回调的 origin 一致；授权地址为浏览器可达的 TokenShop `/api/sso/authorize`，令牌地址和用户信息地址分别为容器内 TokenShop `/api/sso/token`、`/api/sso/userinfo`。用户 ID 字段 id，邮箱 email，用户名 username。客户端密钥保存在服务端。
+- TokenShop 账号菜单的「前往 New API」直接开始官方授权码流程。首次 OAuth 登录可由 New API 按其注册政策创建会员；已有 New API 账号要先通过官方安全设置绑定 TokenShop，避免按邮箱误合并或重复建号。
+- 同一可信主机名（本机 127.0.0.1，不同端口）可显式设置 `SSO_SHARED_BROWSER=1`。New API 已登录时打开 TokenShop 会自动经官方刷新接口验证会话并安全关联普通会员；也可手动选择 New API 登录。仅转发本浏览器的 New API HttpOnly 刷新 Cookie，不跨站复制凭据，不导入管理员权限。无现有关联的 New API 账号使用独立占位邮箱建普通会员；已有 TokenShop 会员可主动关联。管理员仍使用 TokenShop 原有登录流程。退出 TokenShop 后不会自动重新登录，须明确选择登录。独立域名无法共享宿主 Cookie，因此反向自动登录仅在同主机名配置启用；不同域名通过统一 OAuth 登录入口，生产需独立安全设计。
+- 本机允许回环 HTTP，生产必须使用 HTTPS。固定 New API 实例、客户端 ID 与回调地址；改变实例或回调时不要复用旧的身份关联。正式部署前先备份并验证迁移。
+
+### 本机真实镜像联调
+
+运行 `bash deploy/qa/sso.sh`（Mac Docker Desktop、Python 3）。脚本使用现有官方 New API 镜像，创建独立临时网络、PostgreSQL 和 New API 实例及测试账号，检查两方向的真实会话、同一身份、原生回跳、目录同步、未登录和跨站拦截；测试完成自动清理临时容器，不启动生产服务。需要本机 5173 和 13001 端口空闲。
+
+可选真实 Chrome UI 验证：使用本机已安装的 Chrome 和 playwright-core，设置 `SSO_BROWSER_QA=1`（如需指定模块路径使用 PLAYWRIGHT_CORE），再运行上述脚本。
