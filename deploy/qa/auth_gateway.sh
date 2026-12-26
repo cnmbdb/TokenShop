@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Self-contained Docker QA. Never target the production stack or existing database.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+export QA_SHOP_ORIGIN=http://127.0.0.1:5173 QA_NEW_ORIGIN=http://localhost:13001
+export QA_NEW_ROOT_PASSWORD=$(openssl rand -hex 24) QA_SHOP_ADMIN_PASSWORD=$(openssl rand -hex 24)
+export QA_NATIVE_MEMBER=qa-user QA_NATIVE_MEMBER_PASSWORD=$(openssl rand -hex 24)
+export AUTH_GATEWAY_CLIENT_SECRET=$(openssl rand -hex 32) POSTGRES_PASSWORD=$(openssl rand -hex 24)
+network=ts-auth-qa-$(openssl rand -hex 4); pg=$network-db; native=$network-native; gateway=$network-gateway; shop=$network-shop
+cleanup(){ docker rm -f "$shop" "$gateway" "$native" "$pg" >/dev/null 2>&1 || true; docker network rm "$network" >/dev/null 2>&1 || true; }
+trap cleanup EXIT
+docker build -q -t tokenshop-auth-qa:local . >/dev/null
+docker network create "$network" >/dev/null
+docker run -d --rm --name "$pg" --network "$network" -e POSTGRES_PASSWORD postgres:18-alpine >/dev/null
+docker run -d --rm --name "$native" --network "$network" -e SQLITE_PATH=/tmp/qa.db "${QA_NEW_API_IMAGE:-calciumion/new-api:v1.0.0-rc.53}" >/dev/null
+export AUTH_GATEWAY_ORIGIN="$QA_NEW_ORIGIN" AUTH_GATEWAY_CALLBACK="$QA_SHOP_ORIGIN/api/federated/callback" AUTH_GATEWAY_CLIENT_ID=tokenshop
+export NEW_API_URL="http://$native:3000" AUTH_GATEWAY_INTERNAL_URL="http://$gateway:8080"
+docker run -d --rm --name "$gateway" --network "$network" -p 127.0.0.1:13001:8080 -e AUTH_GATEWAY_ORIGIN -e AUTH_GATEWAY_CALLBACK -e AUTH_GATEWAY_CLIENT_ID -e AUTH_GATEWAY_CLIENT_SECRET -e NEW_API_URL tokenshop-auth-qa:local auth-gateway >/dev/null
+for i in {1..60};do if docker exec "$pg" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1 && curl --noproxy '*' -fsS "$QA_NEW_ORIGIN/api/setup" >/dev/null 2>&1;then break;fi;sleep 1;done
+python3 deploy/qa/auth_gateway_setup.py
+export DATABASE_URL="postgres://postgres:$POSTGRES_PASSWORD@$pg:5432/postgres?sslmode=disable"
+printf '%s\n' "$QA_SHOP_ADMIN_PASSWORD" | docker run --rm -i --network "$network" -e DATABASE_URL tokenshop-auth-qa:local bootstrap qa-admin@example.test
+export APP_ORIGIN="$QA_SHOP_ORIGIN" AUTH_MODE=newapi AUTH_LOCAL_ADMIN=1
+docker run -d --rm --name "$shop" --network "$network" -p 127.0.0.1:5173:8080 -e DATABASE_URL -e APP_ORIGIN -e AUTH_MODE -e AUTH_LOCAL_ADMIN -e AUTH_GATEWAY_ORIGIN -e AUTH_GATEWAY_INTERNAL_URL -e AUTH_GATEWAY_CLIENT_ID -e AUTH_GATEWAY_CLIENT_SECRET -e NEW_API_URL tokenshop-auth-qa:local >/dev/null
+for i in {1..40};do if curl --noproxy '*' -fsS "$QA_SHOP_ORIGIN/api/federated/config" >/dev/null 2>&1;then break;fi;sleep 1;done
+node deploy/qa/auth_gateway_browser.cjs

@@ -59,6 +59,8 @@ type User struct {
 	Permissions   pq.StringArray
 	LastLogin     *time.Time
 	EmailVerified bool
+	IdentityLabel string `json:",omitempty"`
+	NewAPIID      int64  `json:",omitempty"`
 }
 
 func (u User) can(p string) bool {

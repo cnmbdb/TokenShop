@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -194,7 +195,7 @@ func testIdentity(t *testing.T, live bool) {
 				}
 				fmt.Fprint(w, `{"code":0}`)
 			case "/api/v1/admin/openai/generate-auth-url":
-				fmt.Fprint(w, `{"code":0,"data":{"auth_url":"https://auth.openai.com/oauth/authorize?state=nonce&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback","session_id":"private"}}`)
+				io.WriteString(w, `{"code":0,"data":{"auth_url":"https://auth.openai.com/oauth/authorize?state=nonce&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback","session_id":"private"}}`)
 			case "/api/v1/admin/openai/create-from-oauth":
 				var input struct {
 					Session string  `json:"session_id"`

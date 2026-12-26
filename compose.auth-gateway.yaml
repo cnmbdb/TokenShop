@@ -1,0 +1,28 @@
+# Optional local QA overlay; the default deployment is unchanged.
+# docker compose -f deploy/compose.yaml -f compose.auth-gateway.yaml up --build
+services:
+  tokenshop:
+    image: tokenshop-auth-dev:local
+    environment:
+      AUTH_MODE: newapi
+      AUTH_LOCAL_ADMIN: "1"
+      AUTH_GATEWAY_ORIGIN: ${AUTH_GATEWAY_ORIGIN:-http://localhost:13001}
+      AUTH_GATEWAY_INTERNAL_URL: http://newapi-auth-gateway:8080
+      AUTH_GATEWAY_CLIENT_ID: tokenshop
+      AUTH_GATEWAY_CLIENT_SECRET: ${AUTH_GATEWAY_CLIENT_SECRET:?Set a random 32+ character shared secret}
+  newapi-auth-gateway:
+    image: tokenshop-auth-dev:local
+    build: ..
+    command: ["auth-gateway"]
+    container_name: tokenshop-stack-newapi-auth-gateway
+    restart: unless-stopped
+    depends_on:
+      - new-api
+    ports: ["127.0.0.1:13001:8080"]
+    environment:
+      AUTH_GATEWAY_ORIGIN: ${AUTH_GATEWAY_ORIGIN:-http://localhost:13001}
+      AUTH_GATEWAY_CALLBACK: ${APP_ORIGIN:?}/api/federated/callback
+      AUTH_GATEWAY_CLIENT_ID: tokenshop
+      AUTH_GATEWAY_CLIENT_SECRET: ${AUTH_GATEWAY_CLIENT_SECRET:?Set a random 32+ character shared secret}
+      NEW_API_URL: http://new-api:3000
+      PORT: "8080"

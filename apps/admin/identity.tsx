@@ -33,6 +33,8 @@ export type User = {
   Permissions: string[];
   LastLogin: string | null;
   EmailVerified: boolean;
+  IdentityLabel?: string;
+  NewAPIID?: number;
 };
 type Role = {
   ID: number;
@@ -68,7 +70,7 @@ export async function api<T>(path: string, body?: unknown): Promise<T> {
   );
   if (response.status === 401 && path === "me") return null as T;
   if (!response.ok) {
-    if (response.status === 401 && path !== "login")
+    if (response.status === 401 && path !== "login" && path !== "federated/admin-login")
       window.dispatchEvent(new Event("session-ended"));
     const message = (await response.text()).slice(0, 150) || "请求失败";
     if (response.headers.get("X-Account-Submission") === "review")
@@ -160,7 +162,26 @@ function MailCode({send,disabled}:{send:()=>void;disabled:boolean}){
  useEffect(()=>{const tick=()=>setRemaining(Math.max(0,Math.ceil((until-Date.now())/1000)));tick();const id=setInterval(tick,1000);return()=>clearInterval(id)},[until]);
  return <label className="grid gap-2">邮箱验证码<div className="flex gap-2"><Input name="Code" required inputMode="numeric" pattern="[0-9]{6}" maxLength={6} autoComplete="one-time-code" placeholder="6 位验证码"/><Button className="shrink-0" variant="outline" type="button" disabled={disabled||remaining>0} onClick={()=>{setUntil(Date.now()+60000);send();}}>{remaining>0?`${remaining}s`:"获取验证码"}</Button></div></label>
 }
-function Auth() {
+type FederationConfig={Enabled:boolean;Ready:boolean;AdminFallback:boolean;NewAPIOrigin:string};
+function useFederation(){return useQuery({queryKey:["federation"],queryFn:()=>api<FederationConfig>("federated/config"),retry:false,staleTime:60000});}
+function FederatedAuth({config}:{config:FederationConfig}){
+ const params=new URLSearchParams(location.search);
+ const error=params.get("auth_error");const emergency=params.get("admin")==="1"&&config.AdminFallback;
+ const login=useMutation({mutationFn:(v:unknown)=>api("federated/admin-login",v),onSuccess:()=>{localStorage.removeItem("ts:sso-signed-out");location.replace("/");}});
+ useEffect(()=>{if(config.Ready&&!emergency&&!error&&!localStorage.getItem("ts:sso-signed-out"))location.replace("/api/federated/start");},[config.Ready,emergency,error]);
+ return <main className="grid min-h-dvh place-items-center p-5"><Card className="w-full max-w-sm p-7">
+  <div className="flex items-center gap-2 text-lg font-bold"><BrandMark/>TokenShop</div>
+  <h1 className="text-2xl font-semibold">{emergency?"管理员应急登录":"New API 统一登录"}</h1>
+  {error&&<Notice error title="授权未完成">{error}</Notice>}
+  {emergency?<><form className="grid gap-5" onSubmit={e=>{const v=field(e);v.Password=v.Current;delete v.Current;login.mutate(v);}}><Email/><Password current/>{errorText(login.error)}<Button disabled={login.isPending}>管理员登录</Button></form><a className="text-center text-sm text-primary" href="/">返回统一登录</a></>:<>
+   <p className="text-sm text-muted-foreground">注册、登录、密码与安全验证均由 New API 管理。使用同一浏览器的已登录账号可以直接进入 TokenShop。</p>
+   {!config.Ready?<Notice error title="统一登录暂不可用">请联系管理员检查授权网关配置。</Notice>:<><Button onClick={()=>{localStorage.removeItem("ts:sso-signed-out");location.assign("/api/federated/start")}}><ExternalLink/>使用 New API 登录</Button><Button variant="outline" onClick={()=>{localStorage.removeItem("ts:sso-signed-out");location.assign("/api/federated/start?action=register")}}>注册 New API 账号</Button><a className="text-center text-sm text-primary" href="/api/federated/start">前往 New API 找回密码</a></>}
+   {config.AdminFallback&&<a className="text-center text-xs text-muted-foreground" href="/?admin=1">管理员应急入口</a>}
+  </>}
+ </Card></main>
+}
+function Auth(){const config=useFederation();if(config.isPending)return <main className="mx-auto max-w-lg p-5"><LoadingRows label="正在读取登录方式…"/></main>;if(config.isError)return <main className="mx-auto max-w-lg p-5"><Notice error title="无法读取登录方式" retry={()=>config.refetch()}/></main>;return config.data?.Enabled?<FederatedAuth config={config.data}/>:<LegacyAuth/>;}
+function LegacyAuth() {
  const [mode,setMode]=useState<"login"|"register"|"reset">("login");
  const register=mode==="register";
  const reset=mode==="reset";
@@ -238,7 +259,9 @@ export function Account({ user }: { user: User }) {
   const verify=useMutation({mutationFn:(Code:string)=>api("mail/verify",{Current:current,Code}),onSuccess:()=>{setCurrent("");setVerifyOpen(false);client.invalidateQueries({queryKey:["me"]});}});
   const logout = useLogout();
   const config=useSSOConfig();
+  const federation=useFederation();const unified=Boolean(federation.data?.Enabled);const unifiedMember=unified&&user.RoleID===1;
   const jump=useMutation({mutationFn:()=>jumpNewAPI(config.data!)});
+  const federatedLink=useMutation({mutationFn:()=>api<{URL:string}>("federated/link",{}),onSuccess:v=>location.assign(v.URL)});
   const link=useMutation({mutationFn:()=>browserSSO("link")});
   const change = useMutation({
     mutationFn: (v: unknown) => api("password", v),
@@ -254,20 +277,23 @@ export function Account({ user }: { user: User }) {
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" sideOffset={8} className="w-60">
           <DropdownMenuLabel className="grid gap-1">
-            <span className="truncate" title={user.Email}>{user.Email}</span>
+            <span className="truncate" title={user.IdentityLabel||user.Email}>{user.IdentityLabel||user.Email}</span>
             <span className="text-xs font-normal text-muted-foreground">{user.Role}</span>
           </DropdownMenuLabel>
           <DropdownMenuSeparator />
-          {config.data?.Enabled&&<DropdownMenuItem disabled={jump.isPending} onSelect={(event)=>{event.preventDefault();jump.mutate();}}><ExternalLink/>{jump.isPending?"正在打开…":"前往 New API"}</DropdownMenuItem>}
-          {config.data?.SharedBrowser&&user.RoleID===1&&<DropdownMenuItem disabled={link.isPending} onSelect={(event)=>{event.preventDefault();link.mutate();}}><Link2/>关联当前 New API 账号</DropdownMenuItem>}
+          {unified&&federation.data?.Ready&&<DropdownMenuItem onSelect={()=>location.assign(federation.data!.NewAPIOrigin+"/dashboard")}><ExternalLink/>前往 New API 账号中心</DropdownMenuItem>}
+          {unified&&!user.NewAPIID&&<DropdownMenuItem disabled={federatedLink.isPending} onSelect={e=>{e.preventDefault();federatedLink.mutate();}}><Link2/>关联当前 TokenShop 账号</DropdownMenuItem>}
+          {federatedLink.error&&<DropdownMenuLabel className="text-xs text-destructive">{federatedLink.error.message}</DropdownMenuLabel>}
+          {!unified&&config.data?.Enabled&&<DropdownMenuItem disabled={jump.isPending} onSelect={(event)=>{event.preventDefault();jump.mutate();}}><ExternalLink/>{jump.isPending?"正在打开…":"前往 New API"}</DropdownMenuItem>}
+          {!unified&&config.data?.SharedBrowser&&user.RoleID===1&&<DropdownMenuItem disabled={link.isPending} onSelect={(event)=>{event.preventDefault();link.mutate();}}><Link2/>关联当前 New API 账号</DropdownMenuItem>}
           {jump.error&&<DropdownMenuLabel className="text-xs text-destructive whitespace-normal">{jump.error.message}</DropdownMenuLabel>}
           {link.error&&<DropdownMenuLabel className="text-xs text-destructive whitespace-normal">{link.error.message}</DropdownMenuLabel>}
           {link.isSuccess&&<DropdownMenuLabel className="text-xs">已关联当前 New API 账号。首次关联后，请在 New API 的账号安全设置中绑定 TokenShop，以便 New API 会话过期后也能免登录。</DropdownMenuLabel>}
           <DropdownMenuSeparator />
-          {mail.data?.Enabled&&<DropdownMenuItem disabled={user.EmailVerified} onSelect={()=>{setCurrent("");requestVerify.reset();verify.reset();setVerifyOpen(true);}}>{user.EmailVerified?"邮箱已验证":"验证邮箱"}</DropdownMenuItem>}
-          <DropdownMenuItem onSelect={() => { change.reset(); setPasswordOpen(true); }}>
+          {!unifiedMember&&mail.data?.Enabled&&<DropdownMenuItem disabled={user.EmailVerified} onSelect={()=>{setCurrent("");requestVerify.reset();verify.reset();setVerifyOpen(true);}}>{user.EmailVerified?"邮箱已验证":"验证邮箱"}</DropdownMenuItem>}
+          {!unifiedMember&&<DropdownMenuItem onSelect={() => { change.reset(); setPasswordOpen(true); }}>
             <UserRound />修改密码
-          </DropdownMenuItem>
+          </DropdownMenuItem>}
           <DropdownMenuItem disabled={logout.isPending} onSelect={() => logout.mutate()}>
             <LogOut />{logout.isPending ? "正在退出…" : "退出登录"}
           </DropdownMenuItem>
@@ -327,14 +353,16 @@ export function Session({ children }: { children: (u: User) => ReactNode }) {
     );
   if (q.isPending) return <main className="mx-auto max-w-lg p-5"><LoadingRows label="正在检查登录状态…" /></main>;
   if (!q.data) return <Auth />;
+ const migrationError=new URLSearchParams(location.search).get("auth_error");
+ const migrationNotice=migrationError&&<div className="mx-auto max-w-6xl p-4"><Notice title="账号关联未完成" error>{migrationError.slice(0,160)} <Button variant="link" onClick={()=>location.replace("/")}>关闭</Button></Notice></div>;
   if (!q.data.Permissions.length)
     return (
       <main className="mx-auto max-w-6xl p-4 sm:p-6">
-        <Card className="p-6">
+        {migrationNotice}<Card className="p-6">
           <header className="flex flex-wrap items-start justify-between gap-4">
             <h1 className="flex items-center gap-2 text-xl font-bold"><BrandMark />TokenShop · 会员中心</h1>
             <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2 text-sm">
-              <span className="min-w-0 break-all text-muted-foreground">{q.data.Email}</span>
+              <span className="min-w-0 break-all text-muted-foreground">{q.data.IdentityLabel||q.data.Email}</span>
               <Account user={q.data} />
               <LogoutButton />
             </div>
@@ -343,7 +371,7 @@ export function Session({ children }: { children: (u: User) => ReactNode }) {
         </Card>
       </main>
     );
-  return children(q.data);
+  return <>{migrationNotice}{children(q.data)}</>;
 }
 function useSave(path: string) {
   const [open, show] = useState(false);
@@ -545,7 +573,9 @@ function useList<T>(id: string, enabled = true) {
 type DirectoryRow={ID:number;Username:string;Email:string;Status:number;LinkedUserID:number|null};
 type DirectorySnapshot={Users:DirectoryRow[];LastSuccess:string|null;LastAttempt:string|null;Error:string};
 function NewAPIDirectory({canSync}:{canSync:boolean}){
- const [term,search]=useState("");
+ const [term,search]=useState("");const federation=useFederation();
+ const [linkTarget,setLinkTarget]=useState<number|null>(null);const [localID,setLocalID]=useState("");
+ const link=useMutation({mutationFn:()=>api("newapi-directory/link",{NewAPIID:linkTarget,UserID:Number(localID)}),onSuccess:()=>{setLinkTarget(null);setLocalID("");q.refetch();}});
  const q=useQuery({queryKey:["newapi-directory"],queryFn:()=>api<DirectorySnapshot>("newapi-directory"),retry:false,refetchInterval:60000});
  const sync=useMutation({mutationFn:()=>api("newapi-directory",{}),onSettled:()=>q.refetch()});
  const rows=(q.data?.Users||[]).filter(v=>[v.ID,v.Username,v.Email].join(" ").toLowerCase().includes(term.trim().toLowerCase()));
@@ -558,13 +588,15 @@ function NewAPIDirectory({canSync}:{canSync:boolean}){
   {errorText(sync.error)}
   {q.isPending?<LoadingRows label="正在读取 New API 用户目录…"/>:q.isError?<Notice title="目录加载失败" error retry={()=>q.refetch()}/>:<>
    <div className="flex flex-wrap items-center justify-between gap-2"><SearchField aria-label="搜索 New API 用户" placeholder="搜索 ID、用户名或邮箱" value={term} onChange={(e)=>search(e.target.value)} onClear={()=>search("")}/><Badge>{rows.length} 条</Badge></div>
-   <Table><TableHeader><TableRow>{["New API ID","用户名","邮箱","状态","TokenShop 关联"].map(h=><TableHead key={h}>{h}</TableHead>)}</TableRow></TableHeader><TableBody>{rows.map(v=><TableRow key={v.ID}><TableCell>#{v.ID}</TableCell><TableCell>{v.Username}</TableCell><TableCell>{v.Email||"未填写"}</TableCell><TableCell><Badge tone={v.Status===1?"success":"danger"}>{v.Status===1?"正常":"停用"}</Badge></TableCell><TableCell>{v.LinkedUserID?<Badge tone="success">已关联 #{v.LinkedUserID}</Badge>:<Badge>未关联</Badge>}</TableCell></TableRow>)}</TableBody></Table>
+   <Table><TableHeader><TableRow>{["New API ID","用户名","邮箱","状态","TokenShop 关联"].map(h=><TableHead key={h}>{h}</TableHead>)}</TableRow></TableHeader><TableBody>{rows.map(v=><TableRow key={v.ID}><TableCell>#{v.ID}</TableCell><TableCell>{v.Username}</TableCell><TableCell>{v.Email||"未填写"}</TableCell><TableCell><Badge tone={v.Status===1?"success":"danger"}>{v.Status===1?"正常":"停用"}</Badge></TableCell><TableCell>{v.LinkedUserID?<Badge tone="success">已关联 #{v.LinkedUserID}</Badge>:<div className="flex items-center gap-2"><Badge>未关联</Badge>{canSync&&federation.data?.Enabled&&v.Status===1&&<Button variant="outline" size="sm" onClick={()=>{link.reset();setLocalID("");setLinkTarget(v.ID);}}>关联原会员</Button>}</div>}</TableCell></TableRow>)}</TableBody></Table>
+   <Panel title="关联原 TokenShop 会员" trigger={null} open={linkTarget!==null} onOpenChange={v=>{if(!v)setLinkTarget(null)}}><form className="grid gap-4" onSubmit={e=>{e.preventDefault();link.mutate()}}><Notice title="请核实账号归属">仅将已确认同一人的 New API #{linkTarget} 与原 TokenShop 会员 ID 关联，不按邮箱自动合并，不改托售与收益。</Notice><label className="grid gap-2">原 TokenShop 会员 ID<Input type="number" min={1} value={localID} required onChange={e=>setLocalID(e.target.value)}/></label>{errorText(link.error)}<Button disabled={link.isPending}>确认关联</Button></form></Panel>
    {!rows.length&&<Empty>{term?"没有匹配的 New API 用户":"暂无已同步用户"}</Empty>}
   </>}
  </Card>
 }
 export function Management({ page, user }: { page: string; user: User }) {
   const [term, search] = useState("");
+  const federation=useFederation();
   const manage = user.Permissions.includes("roles.manage");
   const users = useList<User>("users", page === "users");
   const roles = useList<Role>("roles", manage && page !== "audit");
@@ -602,7 +634,7 @@ export function Management({ page, user }: { page: string; user: User }) {
           page === "roles" ? (
             <RoleEdit />
           ) : page === "users" && roles.data && manage ? (
-            <UserEdit roles={roles.data} />
+            federation.data?.Enabled?<Button variant="outline" onClick={()=>location.assign(federation.data!.NewAPIOrigin+"/users")}>在 New API 管理用户</Button>:<UserEdit roles={roles.data} />
           ) : null
         }
       />

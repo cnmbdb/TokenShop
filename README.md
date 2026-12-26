@@ -242,3 +242,5 @@ New API v1.0.0-rc.53 的官方 Umami 分析脚本加载器支持外部 JS URL。
 - **Railway 默认不改变现有路由。** 要上线此功能需单独配置 `NEW_API_WEB_ORIGIN` 为 New API 浏览器的固定 HTTPS origin，设置新网页入口到 TokenShop 8081（不与普通 TokenShop 8080 混用），同时验证原生 New API 安全 Cookie（HTTPS 环境须安全 Cookie）、限流、WebSocket/SSE、站点域名及认证回跳。建议独立网页域名验证后再迁移旧入口；已有 New API 客户端 API 地址可继续直接走官方服务。**不要因为镜像升级就自动迁移公网域名。** 回滚可关闭插件或恢复原网页入口。
 - 认证：New API 编辑区块通过原生 HttpOnly 刷新会话及 Root 角色校验，不把 TokenShop 管理密钥公开到浏览器；修改必须来自固定同源，两个后台均做 URL 校验与配置版本检查。页面链接不跨域传送 Token 或 Cookie；不同域名之间的免登录仍按单独的 OAuth 安全设计处理。
 - 验证：`server/newapi_navigation_test.go` 覆盖开关、HTML/SSE、Cookie 隔离、版本冲突、普通用户拒绝和管理员保存。提供 `deploy/qa/newapi_navigation_browser.cjs`，在隔离联调环境中启动官方 New API、TokenShop 和代理后，设置 `QA_SHOP_ORIGIN`、`QA_NEW_ORIGIN`、已初始化的测试 Root 密码 `QA_SHOP_ADMIN_PASSWORD`/`QA_NEW_ROOT_PASSWORD` 与 `PLAYWRIGHT_CORE`、`CHROME_PATH` 运行；使用独立测试账号及数据库。
+
+- [New API 统一身份授权网关（可选 dev 方案）](deploy/auth-gateway.md)

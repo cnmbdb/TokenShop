@@ -107,7 +107,7 @@ func (a *app) directory(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u Us
 		internal(w, err)
 		return
 	}
-	rows, err := tx.Query("SELECT d.id,d.username,d.email,d.status,l.user_id FROM newapi_directory d LEFT JOIN newapi_links l ON l.newapi_id=d.id AND l.issuer=$1 WHERE d.seen ORDER BY d.id LIMIT 100000", newAPIIssuer())
+	rows, err := tx.Query("SELECT d.id,d.username,d.email,d.status,l.user_id FROM newapi_directory d LEFT JOIN newapi_links l ON l.newapi_id=d.id AND l.issuer=$1 WHERE d.seen ORDER BY d.id LIMIT 100000", directoryIssuer())
 	if err != nil {
 		internal(w, err)
 		return

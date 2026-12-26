@@ -164,7 +164,11 @@ func (a *app) auth(w http.ResponseWriter, r *http.Request) {
 	}
 	var id int64
 	var h []byte
-	e := a.db.QueryRow("SELECT id,password_hash FROM users WHERE email=$1 AND enabled", email).Scan(&id, &h)
+	query := "SELECT id,password_hash FROM users WHERE email=$1 AND enabled"
+	if federatedMode() {
+		query += " AND role_id<>1"
+	}
+	e := a.db.QueryRow(query, email).Scan(&id, &h)
 	if e != nil && e != sql.ErrNoRows {
 		internal(w, e)
 		return
@@ -180,9 +184,13 @@ func (a *app) auth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
-	e = tx.QueryRow("UPDATE users SET last_login=now() WHERE id=$1 AND enabled AND password_hash=$2 RETURNING id", id, h).Scan(&id)
+	query = "UPDATE users SET last_login=now() WHERE id=$1 AND enabled AND password_hash=$2"
+	if federatedMode() {
+		query += " AND role_id<>1"
+	}
+	e = tx.QueryRow(query+" RETURNING id", id, h).Scan(&id)
 	if e == nil {
-		_, e = tx.Exec("INSERT INTO sessions VALUES($1,$2,now()+interval '12 hours')", digest(s), id)
+		_, e = tx.Exec("INSERT INTO sessions(digest,user_id,expires) VALUES($1,$2,now()+interval '12 hours')", digest(s), id)
 	}
 	if e == nil {
 		_, e = tx.Exec("DELETE FROM sessions WHERE digest=$1 OR expires<=now()", token(r))
@@ -231,6 +239,17 @@ func (a *app) guard(perm string, next endpoint) http.HandlerFunc {
 			internal(w, e)
 			return
 		}
+		if federatedMode() {
+			var blocked bool
+			if e = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM newapi_links l JOIN newapi_directory d ON d.id=l.newapi_id WHERE l.user_id=$1 AND l.issuer=$2 AND (NOT d.seen OR d.status<>1) AND EXISTS(SELECT 1 FROM sessions s WHERE s.digest=$3 AND s.auth_source='newapi'))", u.ID, federationIssuer(), token(r)).Scan(&blocked); e != nil {
+				internal(w, e)
+				return
+			}
+			if blocked {
+				fail(w, 401, "New API 账号不可用")
+				return
+			}
+		}
 		if !u.can(perm) {
 			fail(w, 403, "没有操作权限")
 			return
@@ -249,6 +268,10 @@ func done(w http.ResponseWriter, tx *sql.Tx, e error) {
 	w.WriteHeader(204)
 }
 func (a *app) password(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u User) {
+	if federatedMode() && u.RoleID == member {
+		fail(w, 403, "请在 New API 管理密码")
+		return
+	}
 	var in struct{ Current, Password string }
 	if !decode(w, r, &in) {
 		return
@@ -284,6 +307,12 @@ func (a *app) password(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u Use
 }
 func (a *app) handler() http.Handler {
 	m := http.NewServeMux()
+	m.HandleFunc("GET /api/federated/config", a.federatedConfig)
+	m.HandleFunc("GET /api/federated/start", a.federatedStart)
+	m.HandleFunc("POST /api/federated/link", a.federatedStart)
+	m.HandleFunc("GET /api/federated/callback", a.federatedCallback)
+	m.HandleFunc("POST /api/federated/admin-login", a.auth)
+	m.HandleFunc("POST /api/newapi-directory/link", a.guard("users.manage", a.federatedLink))
 	m.HandleFunc("GET /api/extensions/newapi-navigation", a.guard("extensions.manage", a.navSettings))
 	m.HandleFunc("POST /api/extensions/newapi-navigation", a.guard("extensions.manage", a.navSettings))
 	m.HandleFunc("GET /api/mail/config", a.publicMail)
@@ -312,7 +341,22 @@ func (a *app) handler() http.Handler {
 	m.HandleFunc("GET /api/sso/config", a.ssoConfig)
 	m.HandleFunc("POST /api/sso/open", a.ssoOpen)
 	m.HandleFunc("POST /api/user/auth/tokenshop", a.newAPIBrowserSSO)
-	m.HandleFunc("GET /api/me", a.guard("", func(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u User) { respond(w, u) }))
+	m.HandleFunc("GET /api/me", a.guard("", func(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u User) {
+		if federatedMode() {
+			var username, email string
+			e := tx.QueryRow("SELECT l.newapi_id,COALESCE(d.username,''),COALESCE(d.email,'') FROM newapi_links l LEFT JOIN newapi_directory d ON d.id=l.newapi_id WHERE l.user_id=$1 AND l.issuer=$2", u.ID, federationIssuer()).Scan(&u.NewAPIID, &username, &email)
+			if e != nil && !errors.Is(e, sql.ErrNoRows) {
+				internal(w, e)
+				return
+			}
+			if normalize(email) != "" {
+				u.IdentityLabel = email
+			} else {
+				u.IdentityLabel = username
+			}
+		}
+		respond(w, u)
+	}))
 	m.HandleFunc("POST /api/password", a.guard("", a.password))
 	m.HandleFunc("GET /api/demo/verify", a.guard("verify.read", func(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u User) { preview(w, r) }))
 	m.HandleFunc("GET /api/users", a.guard("users.read", listUsers))
@@ -346,10 +390,32 @@ func (a *app) handler() http.Handler {
 			fail(w, 403, "请从配置的站点发起请求")
 			return
 		}
+		if federatedMode() {
+			switch r.URL.Path {
+			case "/api/login", "/api/register", "/api/mail/code", "/api/mail/reset", "/api/mail/verify", "/api/sso/authorize", "/api/sso/token", "/api/sso/userinfo", "/api/sso/open", "/api/user/auth/tokenshop":
+				fail(w, 403, "请通过 New API 统一登录与管理账号")
+				return
+			case "/api/federated/admin-login":
+				if !localAdminEnabled() {
+					http.NotFound(w, r)
+					return
+				}
+			}
+		} else if r.URL.Path == "/api/federated/admin-login" {
+			http.NotFound(w, r)
+			return
+		}
 		m.ServeHTTP(w, r)
 	})
 }
 func main() {
+	if os.Getenv("TOKSHOP_RUN_MODE") == "auth-gateway" || (len(os.Args) == 2 && os.Args[1] == "auth-gateway") {
+		runAuthGateway()
+		return
+	}
+	if mode := os.Getenv("AUTH_MODE"); mode != "" && mode != "legacy" && mode != "newapi" {
+		log.Fatal("unsupported AUTH_MODE")
+	}
 	url := os.Getenv("DATABASE_URL")
 	if url == "" {
 		log.Fatal("DATABASE_URL required")
@@ -381,6 +447,18 @@ func main() {
 		log.Fatal("set APP_ORIGIN to HTTPS origin or http://127.0.0.1:5173")
 	}
 	a := app{db, origin, secure}
+	if federatedMode() {
+		if _, ok := a.federation(); !ok {
+			log.Fatal("invalid New API federation configuration")
+		}
+		if !localAdminEnabled() {
+			var bound bool
+			if e = db.QueryRow("SELECT EXISTS(SELECT 1 FROM newapi_links l JOIN users u ON u.id=l.user_id WHERE l.issuer=$1 AND u.enabled AND u.role_id=2)", federationIssuer()).Scan(&bound); e != nil || !bound {
+				log.Fatal("bind and verify a New API Root before disabling local emergency admin")
+			}
+		}
+
+	}
 	a.startNewAPIWebProxy()
 	go a.directoryWorker()
 	go a.mailWorker()
