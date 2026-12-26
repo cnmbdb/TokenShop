@@ -217,9 +217,23 @@ func testIdentity(t *testing.T, live bool) {
 		if strings.Contains(start.Body.String(), "private") {
 			t.Fatal("leak")
 		}
+		var submitted struct {
+			ResourceID int64 `json:"resource_id"`
+		}
+		if err := json.Unmarshal(start.Body.Bytes(), &submitted); err != nil || submitted.ResourceID <= 0 {
+			t.Fatal("missing progress resource ID", err)
+		}
+		var pending struct{ Accounts []sale }
+		if err := json.Unmarshal(call(memberCookie, "sales", "", 200).Body.Bytes(), &pending); err != nil || len(pending.Accounts) != 1 || pending.Accounts[0].ID != submitted.ResourceID || pending.Accounts[0].ResourceStatus != "pending" || pending.Accounts[0].Stage != "authorization" || pending.Accounts[0].AccountBound || pending.Accounts[0].GroupReady || pending.Accounts[0].KeyReady || pending.Accounts[0].Channel != 0 {
+			t.Fatalf("pending progress is not authoritative: %+v %v", pending, err)
+		}
 		callback := `{"Code":"code","State":"nonce"}`
 		call(login(credentials), "center/finish", callback, 204)
 		call(memberCookie, "center/finish", callback, 409)
+		var bound struct{ Accounts []sale }
+		if err := json.Unmarshal(call(memberCookie, "sales", "", 200).Body.Bytes(), &bound); err != nil || len(bound.Accounts) != 1 || bound.Accounts[0].ID != submitted.ResourceID || !bound.Accounts[0].AccountBound || bound.Accounts[0].ResourceStatus != "paused" || bound.Accounts[0].GroupReady || bound.Accounts[0].KeyReady || bound.Accounts[0].Listed {
+			t.Fatalf("bind-only progress is incorrect: %+v %v", bound, err)
+		}
 		call(memberCookie, "center/enable", `{"ID":1}`, 204)
 		call(memberCookie, "center/pause", `{"ID":1}`, 204)
 		_, err := scoped.Exec(`INSERT INTO supplier_earnings SELECT 'first',owner_id,id,1.230001,'pending',now() FROM supplier_resources UNION ALL SELECT 'refund',owner_id,id,-0.03,'settled',now()-interval '1 day' FROM supplier_resources`)
@@ -301,13 +315,29 @@ func testIdentity(t *testing.T, live bool) {
 			t.Setenv("NEW_API_URL", mock.URL)
 			t.Setenv("NEW_API_ACCESS_TOKEN", "new-secret")
 			t.Setenv("NEW_API_USER_ID", "1")
-			var start struct{ URL string }
+			var start struct {
+				URL        string
+				ResourceID int64 `json:"resource_id"`
+			}
 			json.Unmarshal(call(memberCookie, "center/start", fmt.Sprintf(`{"Name":"demo","Provider":"%s"}`, provider), 200).Body.Bytes(), &start)
 			link, _ := url.Parse(start.URL)
 			challenge = link.Query().Get("code_challenge")
 			cb := fmt.Sprintf(`{"State":"%s","Code":"example"}`, link.Query().Get("state"))
 			call(memberCookie, "center/finish", cb, 204)
 			call(memberCookie, "center/finish", cb, 409)
+			var progress struct{ Accounts []sale }
+			if err := json.Unmarshal(call(memberCookie, "sales", "", 200).Body.Bytes(), &progress); err != nil {
+				t.Fatal(err)
+			}
+			found := false
+			for _, item := range progress.Accounts {
+				if item.ID == start.ResourceID {
+					found = item.Stage == "ready" && item.AccountBound && item.GroupReady && item.IdentityReady && item.KeyReady && item.Channel == int64(id) && !item.Listed
+				}
+			}
+			if !found {
+				t.Fatal("automatic route progress missing after provisioning")
+			}
 			var count int
 			if err := scoped.QueryRow("SELECT count(*) FROM supplier_resources WHERE provider=$1 AND group_id=$2 AND channel_id=$2 AND status='paused' AND upstream_session IS NULL", provider, id).Scan(&count); err != nil || count != 1 {
 				t.Fatal("binding missing", err)

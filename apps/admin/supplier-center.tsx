@@ -1,5 +1,5 @@
 import {OpenAIOptions,defaults} from "./openai-settings";
-import {Sales} from "./sales";
+import {Sales,SubmissionProgress} from "./sales";
 import {buildSaleChoice, type SaleMode, type SaleChoice} from "./sale-form";
 import {ModelRules} from "./model-rules";
 import { useState, useEffect, useRef } from "react";
@@ -172,7 +172,7 @@ function localExpiry(months:number){
   return new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,16);
 }
 
-export function AddSource({ onChanged, providers, routes={},ollamaModels=[] }: { onChanged?:()=>void; ollamaModels?:string[];providers: Record<string, boolean>; routes?:ChannelRoutes }) {
+export function AddSource({ owner,onChanged, providers, routes={},ollamaModels=[] }: { owner:number;onChanged?:()=>void; ollamaModels?:string[];providers: Record<string, boolean>; routes?:ChannelRoutes }) {
   const [step, setStep] = useState(1);
   const scrollArea=useRef<HTMLDivElement>(null);
   useEffect(()=>{scrollArea.current?.scrollTo(0,0)},[step]);
@@ -211,12 +211,14 @@ export function AddSource({ onChanged, providers, routes={},ollamaModels=[] }: {
   const [mapping,setMapping]=useState<Record<string,string>>({});
   const start = useMutation({
     onSettled:onChanged,
-    mutationFn: (input: Record<string, unknown>) => api<{ id: number }>("center/manual", input),
+    mutationFn: (input: Record<string, unknown>) => api<{ id: number;resource_id?:number }>("center/manual", input),
   });
-  const oauth = useMutation({ mutationFn: (input: Record<string, unknown>) => api<{ url?: string }>("center/start", input), onMutate:()=>{setOauthUrl("");setOauthCallback("");setCredentialError("")} });
+  const oauth = useMutation({ mutationFn: (input: Record<string, unknown>) => api<{ url?: string;resource_id?:number }>("center/start", input), onSuccess:onChanged, onMutate:()=>{setOauthUrl("");setOauthCallback("");setCredentialError("")} });
   const oauthFinish = useMutation({ onSettled:onChanged, mutationFn: (input: Record<string, unknown>) => api("center/finish", input), onMutate: () => { setCredentialError(""); setOauthDone(false); }, onSuccess: () => setOauthDone(true) });
   const reviewError = [start.error,oauthFinish.error].find(error=>error instanceof AccountReviewRequired);
   const submitted=!!(reviewError||oauthDone||start.data);
+  const submitBusy=start.isPending||oauthFinish.isPending;
+  const resourceID=start.data?.resource_id||oauth.data?.resource_id;
   const busy=start.isPending||oauthFinish.isPending||oauth.isPending;
   const types = providerTypes[provider] ?? [{ id: "manual", title: names[provider] ?? provider, subtitle: "凭证" }];
   function resetAuth(){
@@ -270,7 +272,8 @@ export function AddSource({ onChanged, providers, routes={},ollamaModels=[] }: {
         start.mutate({ Sale, Name: accountName, Remark: remark, Provider: provider, AccountType: accountType, AuthMethod: authMethod, Credentials: credentials, Settings,OpenAI:provider==="openai"?options:undefined,ModelMapping:mapping,
           ProxyURL: String(d.get("proxy_url") === "custom" ? d.get("proxy_custom_url") || "" : d.get("proxy_url") || ""), UpstreamID: String(d.get("upstream_id") || ""), Concurrency: Number(d.get("concurrency") || 10), LoadFactor: Number(d.get("load_factor") || 10), Priority: Number(d.get("priority") || 1), BillingMultiplier: Number(d.get("billing_multiplier") || 1), ExpiresAt: String(d.get("expires_at") || ""), AutoPauseOnExpiry: d.get("auto_pause") === "on", TemporaryUnavailable: d.get("temporary_unavailable") === "on", InterceptWarmup: d.get("intercept_warmup") === "on", TLSFingerprint: d.get("tls_fingerprint") === "on", SessionMasking: d.get("session_masking") === "on", CacheTTLOverride: d.get("cache_ttl") === "on", Quota5h: d.get("quota_5h") === "on", QuotaSession: d.get("quota_session") === "on", QuotaRPM: d.get("quota_rpm") === "on", QuotaUserRate: d.get("quota_user_rate") === "on", UserRateMode: String(d.get("user_rate_mode") || "off"), CustomRelayURL: String(d.get("relay_url") || ""), Groups: String(d.get("groups") || "") });
       }}>
-        {submitted ? <div className="overflow-y-auto p-6" role="status">
+        {submitted ? <div className="grid gap-3 overflow-y-auto p-6" role="status">
+          {resourceID&&<SubmissionProgress owner={owner} resourceID={resourceID} submitting={false}/>}
           {reviewError ? <Notice title="提交待核对" error>{reviewError.message}</Notice> :
             <Notice title="已提交到 Sub2API">{saleMode==="auto"?"账号已绑定。请在渠道托售与定价中查看密钥生成、定价和上架进度。":saleMode==="off"?"账号已绑定，未开启托售。":"账号已绑定，托售状态请查看平台规则和账号列表。"}</Notice>}
         </div> : <div ref={scrollArea} className="grid min-w-0 grid-cols-1 gap-5 overflow-y-auto overscroll-contain px-3 py-5 sm:px-6">
@@ -362,6 +365,7 @@ export function AddSource({ onChanged, providers, routes={},ollamaModels=[] }: {
         {oauthFinish.error && <Notice title="授权提交失败" error>{oauthFinish.error.message}</Notice>}
         {start.error && <Notice title="提交失败" error>{start.error.message}</Notice>}
         </div>}
+        {submitBusy&&<div className="shrink-0 max-h-[40dvh] overflow-y-auto border-t px-3 py-3 sm:px-6"><SubmissionProgress owner={owner} resourceID={resourceID} submitting/></div>}
         <footer className="flex shrink-0 justify-end gap-3 border-t px-6 py-4">
           <Button type="button" variant="outline" disabled={busy} onClick={()=>{
             if(step===2&&!submitted){resetAuth();setStep(1)}
@@ -437,7 +441,7 @@ export function SupplierCenter({ id, name }: { id: number; name: string }) {
       <Card className="min-w-0 gap-4">
         <CardHeader className="flex flex-wrap items-center justify-between gap-3">
           <CardTitle>算力账号 · {data.Accounts.length}</CardTitle>
-          <AddSource onChanged={refreshCenter} ollamaModels={data.OllamaModels} routes={data.Routes} providers={data.Providers ?? { openai: data.Enabled }} />
+          <AddSource owner={id} onChanged={refreshCenter} ollamaModels={data.OllamaModels} routes={data.Routes} providers={data.Providers ?? { openai: data.Enabled }} />
         </CardHeader>
         <CardContent className="grid min-w-0 gap-3">
           <CardDescription>
@@ -465,7 +469,7 @@ export function SupplierCenter({ id, name }: { id: number; name: string }) {
               </TableHeader>
               <TableBody>
                 {data.Accounts.map((v) => (
-                  <TableRow key={v.ID}>
+                  <TableRow key={v.ID} id={"supplier-resource-"+v.ID} tabIndex={-1}>
                     <TableCell>
                       {v.Name}
                       <p className="text-xs text-muted-foreground">

@@ -14,14 +14,16 @@ import (
 )
 
 type sale struct {
-	ID                         int64
-	Provider, Models           string
-	Enabled                    bool
-	Ratio                      float64
-	Name, Phase, Issue, Health string
-	Channel                    int64
-	Applied                    float64
-	Approved, Active, Listed   bool
+	ID                                                int64
+	Provider, Models                                  string
+	Enabled                                           bool
+	Ratio                                             float64
+	Name, Phase, Issue, Health                        string
+	Channel                                           int64
+	Applied                                           float64
+	Approved, Active, Listed                          bool
+	Stage, ResourceStatus                             string
+	AccountBound, GroupReady, IdentityReady, KeyReady bool
 }
 
 var modelID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9./:_+-]{0,127}$`)
@@ -68,9 +70,11 @@ func (a *app) sales(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u User) 
 			internal(w, err)
 			return
 		}
-		rows, err = tx.Query(`SELECT r.id,r.name,r.provider,coalesce(s.enabled,false),coalesce(s.models,array_to_string(r.models,','),''),coalesce(s.ratio,1),coalesce(s.applied,0),coalesce(s.phase,'idle'),coalesce(s.issue,''),coalesce(r.channel_id,0),r.health,r.pool_enabled,r.status='active',coalesce(p.eligible,false) AND coalesce(s.enabled AND s.phase='synced' AND s.applied=s.ratio,false)
+		rows, err = tx.Query(`SELECT r.id,r.name,r.provider,coalesce(s.enabled,false),coalesce(s.models,array_to_string(r.models,','),''),coalesce(s.ratio,1),coalesce(s.applied,0),coalesce(s.phase,'idle'),coalesce(s.issue,''),coalesce(r.channel_id,0),r.health,r.pool_enabled,r.status='active',coalesce(p.eligible,false) AND coalesce(s.enabled AND s.phase='synced' AND s.applied=s.ratio,false),
+ r.stage,CASE WHEN r.status='pending' AND r.expires<=now() THEN 'expired' ELSE r.status END,
+ coalesce(r.upstream_id>0,false),coalesce(r.automatic AND r.group_id>0,false),coalesce(r.service_user_id>0,false),coalesce(r.key_id>0,false)
  FROM supplier_resources r LEFT JOIN sale_listings s ON s.resource_id=r.id LEFT JOIN pool p ON p.id=r.id
- WHERE r.owner_id=$1 AND r.status<>'cancelled' AND (r.stage='ready' OR s.resource_id IS NOT NULL) ORDER BY r.id DESC`, u.ID)
+ WHERE r.owner_id=$1 AND r.status<>'cancelled' ORDER BY r.id DESC`, u.ID)
 		if err != nil {
 			internal(w, err)
 			return
@@ -78,7 +82,7 @@ func (a *app) sales(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u User) 
 		defer rows.Close()
 		for rows.Next() {
 			var v sale
-			if err = rows.Scan(&v.ID, &v.Name, &v.Provider, &v.Enabled, &v.Models, &v.Ratio, &v.Applied, &v.Phase, &v.Issue, &v.Channel, &v.Health, &v.Approved, &v.Active, &v.Listed); err != nil {
+			if err = rows.Scan(&v.ID, &v.Name, &v.Provider, &v.Enabled, &v.Models, &v.Ratio, &v.Applied, &v.Phase, &v.Issue, &v.Channel, &v.Health, &v.Approved, &v.Active, &v.Listed, &v.Stage, &v.ResourceStatus, &v.AccountBound, &v.GroupReady, &v.IdentityReady, &v.KeyReady); err != nil {
 				internal(w, err)
 				return
 			}
