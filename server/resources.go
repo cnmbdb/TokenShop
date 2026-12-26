@@ -342,12 +342,13 @@ func (a *app) resources(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u Us
 		if automatic() || p != "openai" {
 			group = 0
 		}
-		_, e = a.db.Exec(`INSERT INTO supplier_resources(owner_id,name,group_id,status,state_digest,session_digest,upstream_session,provider,automatic,stage,sale_choice) VALUES($1,$2,$3,'pending',$4,$5,$6,$7,$8,'authorization',$9)`, u.ID, name, group, digest(state), token(r), session, p, automatic(), choice)
+		var resourceID int64
+		e = a.db.QueryRow(`INSERT INTO supplier_resources(owner_id,name,group_id,status,state_digest,session_digest,upstream_session,provider,automatic,stage,sale_choice) VALUES($1,$2,$3,'pending',$4,$5,$6,$7,$8,'authorization',$9) RETURNING id`, u.ID, name, group, digest(state), token(r), session, p, automatic(), choice).Scan(&resourceID)
 		if e != nil {
 			internal(w, e)
 			return
 		}
-		respond(w, map[string]string{"url": link})
+		respond(w, map[string]any{"url": link, "resource_id": resourceID})
 	case "manual", "models":
 		name := strings.TrimSpace(in.Name)
 		p := strings.ToLower(strings.TrimSpace(in.Provider))
@@ -469,7 +470,7 @@ func (a *app) resources(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u Us
 			fail(w, 502, "账号已创建，请关闭弹窗并在账号列表重试暂停，勿重复添加")
 			return
 		}
-		respond(w, map[string]any{"id": account.Data.ID, "name": upstreamName, "status": "paused"})
+		respond(w, map[string]any{"id": account.Data.ID, "resource_id": resourceID, "name": upstreamName, "status": "paused"})
 	case "retry-pause":
 		if err := tx.Commit(); err != nil {
 			internal(w, err)
