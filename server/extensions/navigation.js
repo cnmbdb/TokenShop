@@ -46,16 +46,37 @@
   function makeInput(value,placeholder,type='text') {const input=element('input');input.type=type;if(type==='checkbox')input.checked=!!value;else{input.value=value||'';input.placeholder=placeholder;}return input;}
   function label(text,input){const e=element('label',text);e.append(input);return e;}
   function makeButton(text,fn){const b=element('button',text);b.type='button';b.addEventListener('click',fn);return b;}
+  // The New API settings shell is a height-constrained flex column. Its
+  // header and scrolling body are siblings; appending to <main> steals space
+  // from the original settings. Locate the native form *inside* that body
+  // and append to the form's normal-flow parent, never inside the form.
+  function settingsMount(title) {
+    if(!title)return null;
+    const main=title.closest('main');
+    for(let frame=title.parentElement;main&&frame&&frame!==main;frame=frame.parentElement){
+      for(const area of frame.children){
+        if(area.contains(title)||!['auto','scroll'].includes(getComputedStyle(area).overflowY))continue;
+        const forms=[...area.querySelectorAll('form')].filter(form=>form.querySelector('[role="switch"],[data-slot="switch"]'));
+        if(forms.length!==1)continue;
+        const form=forms[0], parent=form.parentElement;
+        if(parent&&area.contains(parent)&&!parent.closest('form'))return parent;
+      }
+    }
+    // Unknown versions fail closed instead of floating over native controls.
+    return null;
+  }
   function renderPanel() {
     const active=location.pathname.replace(/\/$/,'')===settingsPath&&config?.Enabled;
     if(!active){panel?.remove();panel=null;panelDirty=false;return;}
-    if(panel?.isConnected && (panelDirty||panel.dataset.revision===String(config.Revision)))return;
     // The native route is Root-protected. The API independently validates the
     // original native session and role; DOM visibility never grants authority.
-    const title=[...document.querySelectorAll('h1,h2,h3')].find(h=>/顶部导航|Header Navigation|Top Navigation/i.test(h.textContent||''));
-    if(!title)return;
-    const holder=title.closest('section')||title.closest('main')||title.parentElement?.parentElement;
-    if(!holder||!holder.parentElement)return;
+    const title=[...document.querySelectorAll('main h1,main h2,main h3')].find(h=>/^(顶部导航|Header Navigation|Top Navigation)$/i.test((h.textContent||'').trim()));
+    const holder=settingsMount(title);
+    if(!holder){panel?.remove();panel=null;panelDirty=false;return;}
+    if(panel?.isConnected && (panelDirty||panel.dataset.revision===String(config.Revision))){
+      if(panel.parentElement!==holder||holder.lastElementChild!==panel)holder.append(panel);
+      return;
+    }
     panel?.remove();panel=element('section','','ts-nav-panel');panel.dataset.tsNavPanel='true';panel.dataset.revision=String(config.Revision);
     panel.append(element('h2','TokenShop · 自定义导航'),element('p','由 TokenShop 提供 · 配置与 TokenShop 插件管理同步，仅 Root 管理员可以保存。'));
     if(external)panel.append(element('p','保存时向已配置的 TokenShop 发送一次短期 New API 会话凭证以核验 Root 身份，不共享刷新 Cookie。'));
@@ -87,9 +108,8 @@
     }catch(error){message.textContent=error.message||'保存失败';}finally{save.disabled=false;}});
     buttons.append(makeButton('添加菜单',()=>{if(draft.length>=12){message.textContent='最多12项';return;}draft.push({Title:'',URL:'',Enabled:true,NewTab:false,LoginOnly:false});panelDirty=true;draw();}),save);
     panel.append(rows,buttons,message);draw();
-    // Put the extension beside the existing settings section, not in the native
-    // settings form so saving one configuration cannot submit the other.
-    if(holder.tagName==='MAIN')holder.append(panel);else holder.insertAdjacentElement('afterend',panel);
+    // Same scroll area, separate from the native form and after all its fields.
+    holder.append(panel);
   }
   function render(){scheduled=false;if(external&&config?.Enabled&&!document.querySelector('link[data-ts-nav-css]')){const css=element('link');css.rel='stylesheet';css.href=base+'style.css';css.dataset.tsNavCss='1';css.referrerPolicy='no-referrer';document.head.append(css);}if(!config?.Enabled){if(external)document.querySelector('link[data-ts-nav-css]')?.remove();document.querySelectorAll('[data-ts-nav]').forEach(e=>e.remove());renderPanel();return;}renderNavigation(visibleItems());renderPanel();}
   function schedule(){if(!scheduled){scheduled=true;requestAnimationFrame(render);}}
