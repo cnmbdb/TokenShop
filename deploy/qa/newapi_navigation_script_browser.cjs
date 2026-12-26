@@ -26,6 +26,29 @@ const password=process.env.QA_SHOP_ADMIN_PASSWORD, rootPassword=process.env.QA_N
   const login=await ctx.request.post(newapi+'/api/user/login',{headers:{Origin:newapi},data:{username:'qaroot',password:rootPassword}});assert((await login.json()).success);
   await page.goto(newapi+'/system-settings/site/header-navigation');
   await page.getByRole('heading',{name:'TokenShop · 自定义导航'}).waitFor({timeout:20000});
+  // Regression: plugin must not shrink the native form or occupy a fixed
+  // slot outside the official settings scroll body. Verify on short desktop
+  // and narrow mobile viewports, including access to the very last button.
+  for(const viewport of [{width:1440,height:900},{width:1024,height:600},{width:390,height:740}]){
+   await page.setViewportSize(viewport);
+   const geometry=await page.evaluate(()=>{
+    const p=document.querySelector('[data-ts-nav-panel]'), form=p.parentElement.querySelector('form');
+    let scroll=p.parentElement;while(scroll&&scroll.tagName!=='MAIN'&&!['auto','scroll'].includes(getComputedStyle(scroll).overflowY))scroll=scroll.parentElement;
+    const last=[...p.querySelectorAll('button')].at(-1);
+    if(!scroll||scroll.tagName==='MAIN'||!form||p.closest('form'))return {mounted:false};
+    scroll.scrollTop=0;
+    const viewport=scroll.getBoundingClientRect(), f=form.getBoundingClientRect(), b=p.getBoundingClientRect();
+    const nativeTop=f.top>=viewport.top-2&&f.top<viewport.bottom;
+    const nativeHeight=f.height, nativeScroll=form.scrollHeight;
+    scroll.scrollTop=scroll.scrollHeight;
+    const end=last.getBoundingClientRect();
+    return {mounted:true,ordered:b.top>=f.bottom-1,nativeTop,nativeHeight,nativeScroll,visibleBottom:end.bottom<=viewport.bottom+2&&end.top>=viewport.top-2,overflow:scroll.scrollHeight>scroll.clientHeight,width:p.scrollWidth,client:p.clientWidth};
+   });
+   assert(geometry.mounted&&geometry.ordered&&geometry.nativeTop&&geometry.visibleBottom&&geometry.nativeHeight>=geometry.nativeScroll-2&&geometry.width<=geometry.client+2,JSON.stringify({viewport,geometry}));
+   if(viewport.height<800)assert(geometry.overflow,'expected shared scrolling at reduced height');
+  }
+  await page.setViewportSize({width:1440,height:900});
+  console.log('PASS Root form and extension share normal scrolling on desktop, short screen and mobile');
   const panel=page.locator('[data-ts-nav-panel]');await panel.locator('input[type=text]').first().fill('供应商中心');
   await panel.getByRole('button',{name:'添加菜单'}).click();await panel.locator('input[type=text]').nth(1).fill('帮助中心');await panel.locator('input[type=url]').nth(1).fill(shop+'/#/help');
   const saveResponse=page.waitForResponse(r=>r.url()===script+'save'&&r.request().method()==='POST');
