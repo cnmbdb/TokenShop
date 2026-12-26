@@ -222,7 +222,20 @@ TokenShop 自带 Go 邮件驱动与 PostgreSQL 发信队列，直接调用 Resen
 
 ## New API 导航扩展（TokenShop 内置插件）
 
-TokenShop 管理后台 → 插件管理 → New API 导航扩展：默认关闭，可配置最多 12 个菜单（名称、URL、单项启停、排序、新窗口及登录后显示），初始建议项为「加入托售 Token」，地址使用当前 TokenShop 的 `APP_ORIGIN`。启用后在 New API 的原生顶部导航中显示；Root 用户从「系统设置 → 站点与品牌 → 顶部导航」也可编辑同一菜单配置。关闭后网页不再注入脚本，原有配置保留。使用同一份数据库配置及版本控制，跨后台保存冲突不会覆盖；普通会员无法编辑。登录后显示仅为界面提示，不能作为访问控制。
+TokenShop 管理后台 → 插件管理 → New API 导航扩展：默认关闭，可配置最多 12 个菜单（名称、URL、单项启停、排序、新窗口及登录后显示），初始建议项为「加入托售 Token」，地址使用当前 TokenShop 的 `APP_ORIGIN`。启用后在 New API 的原生顶部导航中显示；Root 用户从「系统设置 → 站点与品牌 → 顶部导航」也可编辑同一菜单配置。关闭后脚本停止渲染导航、配置区与样式，原有配置保留。使用同一份数据库配置及版本控制，跨后台保存冲突不会覆盖；普通会员无法编辑。登录后显示仅为界面提示，不能作为访问控制。
+
+### 推荐：官方外部脚本加载（无需代理）
+
+New API v1.0.0-rc.53 的官方 Umami 分析脚本加载器支持外部 JS URL。TokenShop 使用这一机制，而不是修改官方镜像或新增代理域名；这不是官方承诺的通用插件 API，升级 New API 后需重新验证。
+
+1. TokenShop 容器设置 `NEW_API_SCRIPT_ORIGIN=https://你的-New-API-现有域名`（精确 origin，无尾斜杠、路径、查询或通配符；本机使用 `http://127.0.0.1:13000`），保留原有 `APP_ORIGIN` 和内部 `NEW_API_URL`。
+2. New API 官方容器设置 `UMAMI_WEBSITE_ID=tokenshop-navigation` 及 `UMAMI_SCRIPT_URL=https://你的-TokenShop-现有域名/api/extensions/newapi-navigation/script/index.js`（后台提供实际值）。这两项需要 New API 重启一次；已使用 Umami 统计的部署应保留原配置或选择备用代理。
+3. 在原有 TokenShop 后台启用扩展；原有 New API 网站、API 域名、端口保持不变。关闭扩展无需重启；若需完全移除脚本，删除两项 Umami 环境变量并重启 New API。
+4. 外部脚本由浏览器从 TokenShop 现有 HTTPS 地址加载，需要该地址可访问。外部配置接口只允许已配置的确切 New API origin，不允许跨域 Cookie，也不会提供 TokenShop 管理密钥。仅在 Root 点击保存时，使用 New API 刚签发的短期浏览器访问 JWT，交由 TokenShop 固定的内网 New API 服务验证当前用户、会话与 Root 身份；不保存 JWT、不传送刷新 Cookie、不允许 PAT。公开导航配置不包含凭证。不同公网域名的单点登录仍是独立功能。
+
+验证：`server/newapi_navigation_script_test.go` 覆盖域名限制、CORS、短期浏览器 JWT、Root 与普通用户权限、伪造凭证、并发配置版本与禁用；`deploy/qa/newapi_navigation_script_browser.cjs` 可在隔离的正式 New API 镜像或同版本官方发行二进制上验证桌面、手机及两个后台，配置脚本入口后用 `QA_SHOP_ORIGIN`、`QA_NEW_ORIGIN`、测试密码、`PLAYWRIGHT_CORE` 和 `CHROME_PATH` 启动回归测试。
+
+### 备用：网页代理
 
 - **不新增容器，不修改 New API 源码、内置静态资源、数据库或镜像。** TokenShop 可选启动第二个端口 `8081`，使用现有 `NEW_API_URL` 作为固定上游。只向成功的 HTML 文档响应插入同源 CSS/JS，JSON、API 请求和 SSE 不注入；不会放宽上游 CSP。浏览器中采用原生导航 DOM 结构适配，官方大版本改版后需重跑 QA，未知结构不强行改写。
 - **本机开发：** `docker compose --env-file deploy/.env -f deploy/compose.yaml -f compose.dev-web.yaml -f compose.newapi-nav.yaml up -d --build`。TokenShop 仍在 5173（Vite），New API 浏览器入口仍在 13000，转发到 TokenShop 的 8081；New API 原容器只在 Docker 内网监听 3000。撤销 overlay 并重新应用原 compose 即可恢复原端口。既有数据库、镜像和卷保留。

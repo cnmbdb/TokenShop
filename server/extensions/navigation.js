@@ -1,9 +1,11 @@
 (() => {
   'use strict';
+  const external = typeof tsExternal !== 'undefined' ? tsExternal : null;
+  if (external && location.origin !== external.origin) return;
   if (window.__tsNavigationLoaded) return;
   window.__tsNavigationLoaded = true;
-  const base = '/_tokenshop-navigation/';
-  const writePath = '/api/user/auth/tokenshop-navigation';
+  const base = external ? external.base : '/_tokenshop-navigation/';
+  const writePath = external ? base+'save' : '/api/user/auth/tokenshop-navigation';
   const settingsPath = '/system-settings/site/header-navigation';
   const standardPaths = new Set(['/', '/dashboard', '/dashboard/overview', '/pricing', '/rankings', '/about']);
   let config = null, scheduled = false, panel = null, panelDirty = false;
@@ -56,6 +58,7 @@
     if(!holder||!holder.parentElement)return;
     panel?.remove();panel=element('section','','ts-nav-panel');panel.dataset.tsNavPanel='true';panel.dataset.revision=String(config.Revision);
     panel.append(element('h2','TokenShop · 自定义导航'),element('p','由 TokenShop 提供 · 配置与 TokenShop 插件管理同步，仅 Root 管理员可以保存。'));
+    if(external)panel.append(element('p','保存时向已配置的 TokenShop 发送一次短期 New API 会话凭证以核验 Root 身份，不共享刷新 Cookie。'));
     const rows=element('div','','ts-nav-rows'), message=element('p','','ts-nav-message');message.setAttribute('role','status');
     let draft=config.Items.map(v=>({...v}));const revision=config.Revision;
     function draw(){rows.replaceChildren();draft.forEach((v,i)=>{const row=element('div','','ts-nav-row');
@@ -67,7 +70,17 @@
       const actions=element('div','','ts-nav-actions');const up=makeButton('↑',()=>{[draft[i-1],draft[i]]=[draft[i],draft[i-1]];panelDirty=true;draw();});up.disabled=i===0;up.setAttribute('aria-label','上移');const down=makeButton('↓',()=>{[draft[i+1],draft[i]]=[draft[i],draft[i+1]];panelDirty=true;draw();});down.disabled=i===draft.length-1;down.setAttribute('aria-label','下移');actions.append(up,down,makeButton('移除',()=>{draft.splice(i,1);panelDirty=true;draw();}));row.append(actions);rows.append(row);});}
     const buttons=element('div','','ts-nav-actions');
     const save=makeButton('保存自定义导航',async()=>{save.disabled=true;message.textContent='正在验证管理员会话…';try{
-      const request=()=>fetch(writePath,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({Enabled:true,Items:draft,Revision:revision})});
+      const request=async()=>{
+        const body=JSON.stringify({Enabled:true,Items:draft,Revision:revision});
+        if(!external)return fetch(writePath,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body});
+        // Explicit save only: native refresh stays on New API's origin. Send
+        // only a fresh short-lived dashboard JWT to the configured TokenShop
+        // server, never the HttpOnly refresh cookie or a persistent PAT.
+        const auth=await fetch('/api/user/auth/refresh',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:'{}',redirect:'error'});
+        const info=await auth.json();
+        if(!auth.ok||!info.success||info.data?.user?.role!==100||info.data?.user?.status!==1||!info.data?.access_token)throw new Error('请重新登录 New API Root 管理员');
+        return fetch(writePath,{method:'POST',credentials:'omit',redirect:'error',headers:{'Content-Type':'application/json','Authorization':'Bearer '+info.data.access_token},body});
+      };
       // Match the native New API refresh lock; avoid racing its token rotation.
       const response=navigator.locks?await navigator.locks.request('new-api:auth-refresh',{mode:'exclusive'},request):await request();
       if(!response.ok)throw new Error((await response.text()).trim()||'保存失败');panelDirty=false;message.textContent='已保存';await refresh();
@@ -78,9 +91,9 @@
     // settings form so saving one configuration cannot submit the other.
     if(holder.tagName==='MAIN')holder.append(panel);else holder.insertAdjacentElement('afterend',panel);
   }
-  function render(){scheduled=false;if(!config?.Enabled){document.querySelectorAll('[data-ts-nav]').forEach(e=>e.remove());renderPanel();return;}renderNavigation(visibleItems());renderPanel();}
+  function render(){scheduled=false;if(external&&config?.Enabled&&!document.querySelector('link[data-ts-nav-css]')){const css=element('link');css.rel='stylesheet';css.href=base+'style.css';css.dataset.tsNavCss='1';css.referrerPolicy='no-referrer';document.head.append(css);}if(!config?.Enabled){if(external)document.querySelector('link[data-ts-nav-css]')?.remove();document.querySelectorAll('[data-ts-nav]').forEach(e=>e.remove());renderPanel();return;}renderNavigation(visibleItems());renderPanel();}
   function schedule(){if(!scheduled){scheduled=true;requestAnimationFrame(render);}}
-  async function refresh(){try{const response=await fetch(base+'config',{cache:'no-store',credentials:'same-origin'});if(!response.ok)return;const next=await response.json();if(!Array.isArray(next.Items)||typeof next.Enabled!=='boolean')return;config=next;schedule();}catch{}}
+  async function refresh(){try{const response=await fetch(base+'config',{cache:'no-store',credentials:external?'omit':'same-origin',redirect:'error'});if(!response.ok){if(external){config=null;schedule();}return;}const next=await response.json();if(!Array.isArray(next.Items)||typeof next.Enabled!=='boolean')return;config=next;schedule();}catch{if(external){config=null;schedule();}}}
   const start=()=>{new MutationObserver(schedule).observe(document.body,{childList:true,subtree:true});window.addEventListener('popstate',schedule);window.addEventListener('resize',schedule);refresh();setInterval(refresh,20000);};
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',start,{once:true});else start();
 })();

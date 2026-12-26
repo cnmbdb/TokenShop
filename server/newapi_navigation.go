@@ -27,9 +27,11 @@ type navConfig struct {
 	Revision int64
 }
 type extensionInfo struct {
-	Config   navConfig
-	ProxyURL string
-	ShopURL  string
+	Config       navConfig
+	ProxyURL     string
+	ShopURL      string
+	ScriptOrigin string
+	ScriptURL    string
 }
 
 func navOrigin() (*url.URL, bool) {
@@ -109,6 +111,10 @@ func (a *app) navSettings(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u 
 			return
 		}
 		out := extensionInfo{Config: c, ShopURL: a.origin}
+		if o, ok := a.scriptOrigin(); ok {
+			out.ScriptOrigin = o.String()
+			out.ScriptURL = a.origin + navScriptBase + "index.js"
+		}
 		if o, ok := navOrigin(); ok && navProxyReady.Load() {
 			out.ProxyURL = o.String()
 		}

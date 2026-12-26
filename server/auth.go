@@ -338,6 +338,10 @@ func (a *app) handler() http.Handler {
 	m.HandleFunc("GET /api/audit", a.guard("audit.read", history))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
+		if strings.HasPrefix(r.URL.Path, navScriptBase) {
+			a.navScriptHandler(w, r)
+			return
+		}
 		if r.Method != "GET" && r.URL.Path != "/api/sso/token" && (r.Header.Get("Origin") != a.origin || r.Header.Get("Content-Type") != "application/json") {
 			fail(w, 403, "请从配置的站点发起请求")
 			return
