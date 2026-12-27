@@ -36,6 +36,33 @@ func listUsers(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u User) {
 		internal(w, e)
 		return
 	}
+	rows.Close()
+	if federatedMode() {
+		links, err := tx.Query("SELECT user_id,newapi_id FROM newapi_links WHERE issuer=$1", federationIssuer())
+		if err != nil {
+			internal(w, err)
+			return
+		}
+		defer links.Close()
+		index := make(map[int64]*User, len(out))
+		for i := range out {
+			index[out[i].ID] = &out[i]
+		}
+		for links.Next() {
+			var local, upstream int64
+			if err = links.Scan(&local, &upstream); err != nil {
+				internal(w, err)
+				return
+			}
+			if v := index[local]; v != nil {
+				v.NewAPIID = upstream
+			}
+		}
+		if err = links.Err(); err != nil {
+			internal(w, err)
+			return
+		}
+	}
 	respond(w, out)
 }
 func listRoles(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u User) {
@@ -102,6 +129,17 @@ func saveUser(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u User) {
 	}
 	var e error
 	var email, action, detail string
+	if in.RoleID > 0 {
+		var reserved bool
+		if e = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM roles WHERE id=$1 AND name=$2 AND builtin)", in.RoleID, federatedAdminRoleName).Scan(&reserved); e != nil {
+			internal(w, e)
+			return
+		}
+		if reserved && (!federatedMode() || in.ID == 0) {
+			fail(w, 403, "该角色由 New API 自动同步")
+			return
+		}
+	}
 	if in.ID == 0 {
 		if federatedMode() {
 			fail(w, 403, "请在 New API 创建用户，再由 TokenShop 分配业务权限")
@@ -131,6 +169,28 @@ func saveUser(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u User) {
 			action = "撤销会话"
 			detail = email
 		case in.Enabled != nil && in.RoleID > 0:
+			if federatedMode() {
+				var linked bool
+				if e = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM newapi_links WHERE user_id=$1 AND issuer=$2)", in.ID, federationIssuer()).Scan(&linked); e != nil {
+					internal(w, e)
+					return
+				}
+				if !linked {
+					var reserved bool
+					if e = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM roles WHERE id=$1 AND name=$2 AND builtin)", in.RoleID, federatedAdminRoleName).Scan(&reserved); e != nil {
+						internal(w, e)
+						return
+					}
+					if reserved {
+						fail(w, 403, "该角色由 New API 自动同步")
+						return
+					}
+				}
+				if linked && in.RoleID != old {
+					fail(w, 403, "统一登录账号的角色由 New API 管理")
+					return
+				}
+			}
 			_, e = tx.Exec("UPDATE users SET enabled=$1,role_id=$2 WHERE id=$3", *in.Enabled, in.RoleID, in.ID)
 			action = "更新账号"
 			detail = fmt.Sprintf("%s · 角色 #%d → #%d · 启用 %t", email, old, in.RoleID, *in.Enabled)
@@ -168,7 +228,7 @@ func saveRole(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u User) {
 		action = "删除角色"
 		e = tx.QueryRow("DELETE FROM roles WHERE id=$1 AND NOT builtin RETURNING name,permissions", in.ID).Scan(&in.Name, &in.Permissions)
 	} else {
-		if len(in.Name) == 0 || len([]rune(in.Name)) > 32 || len(in.Permissions) == 0 || in.Delete {
+		if in.Name == federatedAdminRoleName || len(in.Name) == 0 || len([]rune(in.Name)) > 32 || len(in.Permissions) == 0 || in.Delete {
 			fail(w, 400, "请填写角色名并选择权限")
 			return
 		}

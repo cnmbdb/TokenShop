@@ -16,6 +16,22 @@ import (
 )
 
 const federatedFlowCookie = "ts_federated_flow"
+const federatedAdminRoleName = "New API 管理员"
+
+// Map exact official New API roles. Unknown and ordinary roles cannot grant
+// privilege. Only verified Root receives TokenShop's root-only permissions.
+func federatedRole(tx *sql.Tx, upstream int) (int64, error) {
+	switch upstream {
+	case 100:
+		return root, nil
+	case 10:
+		var id int64
+		err := tx.QueryRow("SELECT id FROM roles WHERE name=$1 AND builtin", federatedAdminRoleName).Scan(&id)
+		return id, err
+	default:
+		return member, nil
+	}
+}
 
 type federatedConfig struct{ origin, endpoint, id, secret, callback string }
 
@@ -221,6 +237,7 @@ func (a *app) federatedIdentity(r *http.Request, up newAPIBrowserUser, local sql
 			}
 		}
 	}
+	wasLinked := id > 0
 	if local.Valid {
 		var sessionOK bool
 		e = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.digest=$1 AND s.user_id=$2 AND s.expires>now() AND u.enabled)", oldSession, local.Int64).Scan(&sessionOK)
@@ -260,10 +277,14 @@ func (a *app) federatedIdentity(r *http.Request, up newAPIBrowserUser, local sql
 	if !enabled {
 		return "", "关联账号已停用", nil
 	}
-	// Privileged business accounts can only be linked through their own existing
-	// local session (or an already-established mapping), never from upstream role alone.
-	if role != member && (role == root && up.Role != 100 || role != root && up.Role < 10) {
-		return "", "New API 管理员身份不足以登录原 TokenShop 后台账号", nil
+	// The first explicit link must not bind a privileged local account to a
+	// lower upstream role. Existing links instead follow New API on every login.
+	if local.Valid && !wasLinked && role != member && (role == root && up.Role != 100 || role != root && up.Role != 10 && up.Role != 100) {
+		return "", "New API 管理员身份不足以关联原 TokenShop 后台账号", nil
+	}
+	targetRole, e := federatedRole(tx, up.Role)
+	if e != nil {
+		return "", "", e
 	}
 
 	var existingID int64
@@ -279,17 +300,27 @@ func (a *app) federatedIdentity(r *http.Request, up newAPIBrowserUser, local sql
 		return "", "", e
 	}
 	// Directory metadata is not account ownership; only native confirmed ID is.
-	if _, e = tx.Exec(`INSERT INTO newapi_directory(id,username,email,status,seen) VALUES($1,$2,$3,1,true) ON CONFLICT(id) DO UPDATE SET username=excluded.username,email=excluded.email,status=1,seen=true,updated_at=now()`, up.ID, up.Username, up.Email); e != nil {
+	if _, e = tx.Exec(`INSERT INTO newapi_directory(id,username,email,status,seen,upstream_role) VALUES($1,$2,$3,1,true,$4) ON CONFLICT(id) DO UPDATE SET username=excluded.username,email=excluded.email,status=1,seen=true,upstream_role=excluded.upstream_role,updated_at=now()`, up.ID, up.Username, up.Email, up.Role); e != nil {
 		return "", "", e
 	}
+	// Revoke old sessions before privilege changes; ordinary local passwords
+	// must never become administrator credentials by virtue of a promotion.
+	if role != targetRole {
+		if _, e = tx.Exec("DELETE FROM sessions WHERE user_id=$1", id); e != nil {
+			return "", "", e
+		}
+		if e = audit(tx, id, "同步 New API 角色", fmt.Sprintf("TokenShop #%d → #%d", role, targetRole)); e != nil {
+			return "", "", e
+		}
+	}
 	s := hex.EncodeToString(random(32))
-	if _, e = tx.Exec("UPDATE users SET last_login=now() WHERE id=$1", id); e == nil {
+	if _, e = tx.Exec("UPDATE users SET last_login=now(),role_id=$2 WHERE id=$1", id, targetRole); e == nil {
 		_, e = tx.Exec("INSERT INTO sessions(digest,user_id,expires,auth_source) VALUES($1,$2,now()+interval '12 hours','newapi')", digest(s), id)
 	}
 	if e == nil {
 		_, e = tx.Exec("DELETE FROM sessions WHERE digest=$1 OR expires<=now()", token(r))
 	}
-	if e == nil && role == member {
+	if e == nil {
 		_, e = tx.Exec("DELETE FROM sessions WHERE user_id=$1 AND auth_source='local'", id)
 	}
 	if e == nil {

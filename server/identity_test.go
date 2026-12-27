@@ -768,16 +768,20 @@ func testIdentity(t *testing.T, live bool) {
 		t.Fatal(e)
 	}
 	id := list[0].ID
+	var reviewRoleID int64
+	if e := scoped.QueryRow("SELECT id FROM roles WHERE name='Review'").Scan(&reviewRoleID); e != nil {
+		t.Fatal(e)
+	}
 	assign := func(enabled bool) {
-		call(admin, "users", fmt.Sprintf(`{"ID":%d,"RoleID":4,"Enabled":%t}`, id, enabled), 204)
+		call(admin, "users", fmt.Sprintf(`{"ID":%d,"RoleID":%d,"Enabled":%t}`, id, reviewRoleID, enabled), 204)
 	}
 	assign(true)
 	call(memberCookie, "me", "", 401)
 	staff := login(credentials)
 	call(staff, "users", "", 200)
 	call(staff, "users", "{}", 403)
-	call(admin, "roles", `{"ID":4,"Delete":true}`, 409)
-	call(admin, "roles", `{"ID":4,"Name":"Reader","Permissions":["verify.read"]}`, 204)
+	call(admin, "roles", fmt.Sprintf(`{"ID":%d,"Delete":true}`, reviewRoleID), 409)
+	call(admin, "roles", fmt.Sprintf(`{"ID":%d,"Name":"Reader","Permissions":["verify.read"]}`, reviewRoleID), 204)
 	call(staff, "users", "", 401)
 	staff = login(credentials)
 	call(staff, "users", "", 403)
