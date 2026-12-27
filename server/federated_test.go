@@ -67,7 +67,7 @@ func TestFederatedClientPreservesMembers(t *testing.T) {
 		http.NotFound(w, r)
 	}))
 	defer native.Close()
-	const origin = "https://new.example.test"
+	origin := "https://new.example.test"
 	const shop = "https://shop.example.test"
 	secret := strings.Repeat("z", 40)
 	g, e := newAuthGateway(origin, native.URL, "shop", secret, shop+"/api/federated/callback")
@@ -216,6 +216,32 @@ func TestFederatedClientPreservesMembers(t *testing.T) {
 	var saved int64
 	if e = scoped.QueryRow("SELECT owner_id,amount::text FROM supplier_earnings WHERE event_id='existing'").Scan(&saved, &amount); e != nil || saved != oldID || amount != "12.340000" {
 		t.Fatal("business data changed")
+	}
+	// A public-domain move must not create another member or lose ownership.
+	originalOrigin := origin
+	t.Setenv("AUTH_GATEWAY_IDENTITY_ORIGIN", originalOrigin)
+	origin = "https://moved.example.test"
+	t.Setenv("AUTH_GATEWAY_ORIGIN", origin)
+	g, e = newAuthGateway(origin, native.URL, "shop", secret, shop+"/api/federated/callback")
+	if e != nil {
+		t.Fatal(e)
+	}
+	movedGateway := httptest.NewServer(g)
+	defer movedGateway.Close()
+	t.Setenv("AUTH_GATEWAY_INTERNAL_URL", movedGateway.URL)
+	p, cookie = flow()
+	good = request("GET", p, "", cookie)
+	if good.Header().Get("Location") != "/" {
+		t.Fatal("login after domain move", good.Header().Get("Location"))
+	}
+	for _, c := range good.Result().Cookies() {
+		if c.Name == "ts_session" {
+			session = c
+		}
+	}
+	me = request("GET", "/api/me", "", session)
+	if me.Code != 200 || json.Unmarshal(me.Body.Bytes(), &user) != nil || user.ID != oldID {
+		t.Fatal("domain move lost original member", me.Code, me.Body.String())
 	}
 	nativeUser = newAPIBrowserUser{ID: 102, Username: "new", Email: "different@example.test", Status: 1, Role: 100}
 	p, cookie = flow()

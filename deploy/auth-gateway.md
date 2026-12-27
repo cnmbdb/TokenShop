@@ -52,6 +52,8 @@ docker compose -f deploy/compose.yaml -f compose.auth-gateway.yaml up --build
 | AUTH_GATEWAY_CLIENT_SECRET | 与网关一致 |
 | AUTH_LOCAL_ADMIN | `1` 启用本地管理员应急入口，不允许会员使用；正式迁移前保留管理员访问；管理员完成双端绑定后可设为 `0`（启动时要求至少一个启用的 Root 映射） |
 
+迁移同一个 New API 实例的公网域名时，可在 TokenShop 设置 `AUTH_GATEWAY_IDENTITY_ORIGIN` 为原网关的精确 HTTPS origin，以保留已有关联；实际授权域名仍由 `AUTH_GATEWAY_ORIGIN` 严格校验。仅在确认仍是同一个官方 New API 实例且不会改变账号归属后使用。不要将其他实例关联到旧身份命名空间。
+
 原 `NEW_API_URL`、Sub2API、数据库和管理令牌保持不变。不要把 Root 令牌复制给网关。有已有同实例官方 OAuth 关联时，仅在核实发行者完全一致后可显式设置 `AUTH_MIGRATE_LEGACY_ISSUER` 为原发行者标识。
 
 ## 现有数据迁移

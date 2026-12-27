@@ -26,9 +26,21 @@ func (a *app) federation() (federatedConfig, bool) {
 	o, ok := exactOrigin(c.origin)
 	_, endpointOK := fixedHTTPURL(c.endpoint)
 	shop, shopOK := exactOrigin(a.origin)
-	return c, federatedMode() && ok && endpointOK && shopOK && o.Scheme == shop.Scheme && o.String() != shop.String() && c.id != "" && len(c.id) <= 128 && len(c.secret) >= 32 && len(c.secret) <= 512
+	identity, identityOK := exactOrigin(federationIdentityOrigin())
+	return c, federatedMode() && ok && endpointOK && shopOK && identityOK && identity.Scheme == o.Scheme && identity.String() != shop.String() && o.Scheme == shop.Scheme && o.String() != shop.String() && c.id != "" && len(c.id) <= 128 && len(c.secret) >= 32 && len(c.secret) <= 512
 }
-func federationIssuer() string { return "newapi-gateway:" + os.Getenv("AUTH_GATEWAY_ORIGIN") }
+
+// The identity namespace is normally the public origin. When moving the
+// very same trusted New API deployment to a different public domain, pin the
+// original origin to preserve existing links. This never changes the OAuth
+// callback's actual issuer verification, which uses the current gateway origin.
+func federationIdentityOrigin() string {
+	if v := os.Getenv("AUTH_GATEWAY_IDENTITY_ORIGIN"); v != "" {
+		return v
+	}
+	return os.Getenv("AUTH_GATEWAY_ORIGIN")
+}
+func federationIssuer() string { return "newapi-gateway:" + federationIdentityOrigin() }
 func directoryIssuer() string {
 	if federatedMode() {
 		return federationIssuer()
