@@ -20,6 +20,9 @@ func supplierList(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u User) {
 	if r.URL.Path == "/api/supplier" {
 		query += " WHERE s.user_id=$1"
 		args = append(args, u.ID)
+	} else if federatedMode() {
+		query += " WHERE NOT EXISTS(SELECT 1 FROM newapi_links l JOIN newapi_directory d ON d.id=l.newapi_id WHERE l.user_id=s.user_id AND l.issuer=$1 AND NOT d.seen)"
+		args = append(args, federationIssuer())
 	}
 	rows, e := tx.Query(query+" ORDER BY (s.status='pending') DESC,s.updated_at DESC", args...)
 	if e != nil {
@@ -103,8 +106,14 @@ func reviewSupplier(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u User) 
 		fail(w, 400, "驳回或暂停时请填写原因，最多 300 字")
 		return
 	}
-	res, e := tx.Exec(`UPDATE suppliers SET status=$3,reason=$4,revision=revision+1,updated_at=now()
+	query := `UPDATE suppliers SET status=$3,reason=$4,revision=revision+1,updated_at=now()
  WHERE user_id=$1 AND revision=$2 AND ((status='pending' AND $3 IN ('approved','rejected'))
- OR (status='approved' AND $3='suspended') OR (status='suspended' AND $3='approved'))`, v.ID, v.Revision, v.Status, v.Reason)
+ OR (status='approved' AND $3='suspended') OR (status='suspended' AND $3='approved'))`
+	args := []any{v.ID, v.Revision, v.Status, v.Reason}
+	if federatedMode() {
+		query += " AND NOT EXISTS(SELECT 1 FROM newapi_links l JOIN newapi_directory d ON d.id=l.newapi_id WHERE l.user_id=suppliers.user_id AND l.issuer=$5 AND NOT d.seen)"
+		args = append(args, federationIssuer())
+	}
+	res, e := tx.Exec(query, args...)
 	supplierChange(w, tx, u, v.ID, res, e)
 }

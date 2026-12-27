@@ -570,6 +570,7 @@ function useList<T>(id: string, enabled = true) {
   return useQuery({
     queryKey: [id],
     queryFn: () => api<T[]>(id),
+    refetchInterval: id === "users" ? 30000 : false,
     retry: false,
     enabled,
   });
@@ -577,14 +578,14 @@ function useList<T>(id: string, enabled = true) {
 type DirectoryRow={ID:number;Username:string;Email:string;Status:number;Role:number;LinkedUserID:number|null};
 type DirectorySnapshot={Users:DirectoryRow[];LastSuccess:string|null;LastAttempt:string|null;Error:string};
 function NewAPIDirectory({canSync}:{canSync:boolean}){
- const [term,search]=useState("");const federation=useFederation();
+ const [term,search]=useState("");const federation=useFederation();const cache=useQueryClient();
  const [linkTarget,setLinkTarget]=useState<number|null>(null);const [localID,setLocalID]=useState("");
  const link=useMutation({mutationFn:()=>api("newapi-directory/link",{NewAPIID:linkTarget,UserID:Number(localID)}),onSuccess:()=>{setLinkTarget(null);setLocalID("");q.refetch();}});
  const q=useQuery({queryKey:["newapi-directory"],queryFn:()=>api<DirectorySnapshot>("newapi-directory"),retry:false,refetchInterval:60000});
- const sync=useMutation({mutationFn:()=>api("newapi-directory",{}),onSettled:()=>q.refetch()});
+ const sync=useMutation({mutationFn:()=>api("newapi-directory",{}),onSuccess:()=>{void cache.invalidateQueries({queryKey:["users"]});void cache.invalidateQueries({queryKey:["suppliers"]});},onSettled:()=>q.refetch()});
  const rows=(q.data?.Users||[]).filter(v=>[v.ID,v.Username,v.Email].join(" ").toLowerCase().includes(term.trim().toLowerCase()));
  return <Card className="gap-3 p-4">
-  <div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="font-semibold">New API 用户目录</h2><p className="text-sm text-muted-foreground">每 5 分钟自动同步账号状态与角色；不复制密码或余额。</p></div>
+  <div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="font-semibold">New API 用户目录</h2><p className="text-sm text-muted-foreground">每 5 分钟同步账号状态与角色；已删除账号自动归档，历史账目保留。</p></div>
    <div className="flex flex-wrap items-center gap-2"><Badge tone={q.data?.Error?"warning":q.data?.LastSuccess?"success":"neutral"}>{q.data?.Error?"同步异常":q.data?.LastSuccess?"已同步":"尚未同步"}</Badge>{canSync&&<Button variant="outline" size="sm" disabled={sync.isPending} onClick={()=>sync.mutate()}><RefreshCw className={sync.isPending?"animate-spin":""}/>{sync.isPending?"正在同步…":"立即同步"}</Button>}</div>
   </div>
   {q.data?.LastSuccess&&<p className="text-xs text-muted-foreground">最近成功：{new Date(q.data.LastSuccess).toLocaleString()}</p>}

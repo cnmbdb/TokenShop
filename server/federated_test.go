@@ -62,7 +62,7 @@ func TestFederatedClientPreservesMembers(t *testing.T) {
 			return
 		}
 		if r.URL.Path == "/api/user/" {
-			respond(w, map[string]any{"success": true, "data": map[string]any{"items": []newAPIBrowserUser{nativeUser}, "total": 1, "page": 1, "page_size": 100}})
+			respond(w, map[string]any{"success": true, "data": map[string]any{"items": []newAPIBrowserUser{nativeUser, {ID: 101, Username: "legacy", Email: "old@example.test", Status: 1, Role: 1}}, "total": 2, "page": 1, "page_size": 100}})
 			return
 		}
 		if r.URL.Path == "/api/user/101" {

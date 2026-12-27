@@ -300,8 +300,14 @@ func (a *app) federatedIdentity(r *http.Request, up newAPIBrowserUser, local sql
 		return "", "", e
 	}
 	// Directory metadata is not account ownership; only native confirmed ID is.
-	if _, e = tx.Exec(`INSERT INTO newapi_directory(id,username,email,status,seen,upstream_role) VALUES($1,$2,$3,1,true,$4) ON CONFLICT(id) DO UPDATE SET username=excluded.username,email=excluded.email,status=1,seen=true,upstream_role=excluded.upstream_role,updated_at=now()`, up.ID, up.Username, up.Email, up.Role); e != nil {
+	dirResult, e := tx.Exec(`INSERT INTO newapi_directory(id,username,email,status,seen,upstream_role) VALUES($1,$2,$3,1,true,$4) ON CONFLICT(id) DO UPDATE SET username=excluded.username,email=excluded.email,status=1,seen=true,upstream_role=excluded.upstream_role,updated_at=now() WHERE newapi_directory.seen`, up.ID, up.Username, up.Email, up.Role)
+	if e != nil {
 		return "", "", e
+	}
+	if n, e := dirResult.RowsAffected(); e != nil {
+		return "", "", e
+	} else if n != 1 {
+		return "", "New API 账号已删除或尚未重新同步", nil
 	}
 	// Revoke old sessions before privilege changes; ordinary local passwords
 	// must never become administrator credentials by virtue of a promotion.
