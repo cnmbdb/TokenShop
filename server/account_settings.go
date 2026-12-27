@@ -10,6 +10,12 @@ type accountSettings struct {
 	ExpiresAt         string
 	AutoPauseOnExpiry bool
 	Remark            string
+	// Optional member editor fields; creation ignores these.
+	Name            *string
+	ModelMapping    map[string]string
+	ClearExpiry     bool
+	ClearLoadFactor bool
+	InterceptWarmup *bool
 }
 
 func (s accountSettings) fields() (map[string]any, bool) {

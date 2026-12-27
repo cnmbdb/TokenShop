@@ -683,11 +683,44 @@ func testIdentity(t *testing.T, live bool) {
 				t.Fatal(err)
 			}
 		}
-		current := map[string]any{"id": 8002, "platform": "openai", "concurrency": 10, "priority": 1, "notes": "old", "auto_pause_on_expired": true, "credentials": map[string]any{"api_key": "NEVER_EXPOSE"}, "group_ids": []int{77}}
+		current := map[string]any{"id": 8002, "platform": "openai", "concurrency": 10, "priority": 1, "notes": "old", "auto_pause_on_expired": true, "name": "ts-2-member-config", "type": "oauth", "credentials": map[string]any{"api_key": "NEVER_EXPOSE", "model_mapping": map[string]string{"gpt-old": "gpt-old"}}, "group_ids": []int{77}}
 		var calls, updates int
 		mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			calls++
-			if r.URL.Path != "/api/v1/admin/accounts/8002" || r.Header.Get("x-api-key") != "test-key" {
+			if r.Header.Get("x-api-key") != "test-key" {
+				t.Error("wrong auth")
+			}
+			switch r.URL.Path {
+			case "/api/v1/admin/accounts/8002/models":
+				json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": []map[string]string{{"id": "gpt-native"}}})
+				return
+			case "/api/v1/admin/accounts/8002/models/sync-upstream":
+				if r.Method != "POST" {
+					t.Error("wrong sync method")
+				}
+				json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"models": []string{"gpt-live"}}})
+				return
+			case "/api/v1/admin/accounts/bulk-update":
+				if r.Method != "POST" {
+					t.Error("wrong update method")
+				}
+				var input struct {
+					AccountIDs  []int64 `json:"account_ids"`
+					Credentials map[string]any
+				}
+				if json.NewDecoder(r.Body).Decode(&input) != nil || len(input.AccountIDs) != 1 || input.AccountIDs[0] != 8002 {
+					t.Error("wrong bulk target")
+				}
+				for k, v := range input.Credentials {
+					if k != "model_mapping" && k != "intercept_warmup_requests" {
+						t.Errorf("unsafe credential field %s", k)
+					}
+					current["credentials"].(map[string]any)[k] = v
+				}
+				json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"success": 1, "failed": 0, "success_ids": []int64{8002}}})
+				return
+			case "/api/v1/admin/accounts/8002":
+			default:
 				t.Error("wrong upstream account")
 			}
 			if r.Method == "PUT" {
@@ -698,8 +731,11 @@ func testIdentity(t *testing.T, live bool) {
 				}
 				for k, v := range input {
 					switch k {
-					case "concurrency", "priority", "notes", "auto_pause_on_expired", "expires_at", "load_factor":
+					case "name", "concurrency", "priority", "notes", "auto_pause_on_expired", "expires_at", "load_factor":
 						current[k] = v
+						if k == "load_factor" && v == float64(0) {
+							delete(current, k)
+						}
 					default:
 						t.Errorf("unsafe field %s", k)
 					}
@@ -721,6 +757,15 @@ func testIdentity(t *testing.T, live bool) {
 		if strings.Contains(response, "NEVER_EXPOSE") || strings.Contains(response, "group_ids") || !strings.Contains(response, `"Concurrency":10`) {
 			t.Fatal("bad settings projection", response)
 		}
+		call(memberCookie, "center/account-models", get(foreign), 409)
+		call(memberCookie, "center/account-sync-models", get(foreign), 409)
+		if !strings.Contains(call(memberCookie, "center/account-models", get(own), 200).Body.String(), "gpt-native") {
+			t.Fatal("native model list missing")
+		}
+		if !strings.Contains(call(memberCookie, "center/account-sync-models", get(own), 200).Body.String(), "gpt-live") {
+			t.Fatal("live model list missing")
+		}
+		call(memberCookie, "center/update-settings", fmt.Sprintf(`{"ID":%d,"Settings":{"Concurrency":10,"Priority":1,"ProxyID":1}}`, own), 400)
 		call(memberCookie, "center/update-settings", fmt.Sprintf(`{"ID":%d,"Settings":{"Concurrency":101,"Priority":1}}`, own), 400)
 		if updates != 0 {
 			t.Fatal("invalid settings reached upstream")
@@ -729,6 +774,19 @@ func testIdentity(t *testing.T, live bool) {
 		response = call(memberCookie, "center/update-settings", body, 200).Body.String()
 		if updates != 1 || !strings.Contains(response, `"Concurrency":5`) || !strings.Contains(response, `"LoadFactor":3`) {
 			t.Fatal("settings not verified", response)
+		}
+		body2 := fmt.Sprintf(`{"ID":%d,"Settings":{"Name":"renamed","Concurrency":5,"Priority":2,"ClearLoadFactor":true,"Remark":"native","ClearExpiry":true,"AutoPauseOnExpiry":true,"ModelMapping":{"gpt-request":"gpt-live"},"InterceptWarmup":true}}`, own)
+		response = call(memberCookie, "center/update-settings", body2, 200).Body.String()
+		if !strings.Contains(response, "gpt-live") || !strings.Contains(response, "ts-2-renamed") || strings.Contains(response, "NEVER_EXPOSE") {
+			t.Fatal("model editor not verified", response)
+		}
+		if current["credentials"].(map[string]any)["api_key"] != "NEVER_EXPOSE" {
+			t.Fatal("credential overwritten")
+		}
+		body3 := fmt.Sprintf(`{"ID":%d,"Settings":{"Concurrency":5,"Priority":2,"Remark":"native","AutoPauseOnExpiry":true,"ModelMapping":{}}}`, own)
+		call(memberCookie, "center/update-settings", body3, 200)
+		if len(current["credentials"].(map[string]any)["model_mapping"].(map[string]any)) != 0 {
+			t.Fatal("clear mapping failed")
 		}
 		call(admin, "cl-policy", `{"AutoAdmit":true}`, 204)
 		call(memberCookie, "sales", fmt.Sprintf(`{"ID":%d,"Models":"gpt-test","Ratio":1,"Enabled":true}`, own), 204)
