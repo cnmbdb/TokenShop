@@ -11,7 +11,6 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
-	"html/template"
 	"io"
 	"log"
 	"mime"
@@ -228,6 +227,11 @@ func (g *authGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		g.exchange(w, r)
 		return
 	}
+	if r.URL.Path == gatewayDuckGIFPath || r.URL.Path == gatewayDuckStillPath {
+		g.reserved(w)
+		gatewayBrandAsset(w, r)
+		return
+	}
 	if r.URL.Path == gatewayScriptPath {
 		g.reserved(w)
 		if r.Method != "GET" {
@@ -292,8 +296,6 @@ func (g *authGateway) nativeLogin(w http.ResponseWriter, r *http.Request, action
 	http.Redirect(w, r, path+"?redirect="+url.QueryEscape(gatewayPrefix+"resume"), http.StatusSeeOther)
 }
 
-var gatewayPage = template.Must(template.New("authorize").Parse(`<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>New API 授权登录</title><main style="font:16px system-ui;max-width:420px;margin:12vh auto;padding:24px"><h1>正在连接 TokenShop</h1><p>使用当前 New API 登录身份。不会将密码、API 密钥或原生会话交给 TokenShop。</p><form method="post" action="/api/user/auth/tokenshop-gateway/continue"><input type="hidden" name="csrf" value="{{.}}"><button>继续登录 TokenShop</button></form><script nonce="{{.}}">document.forms[0].requestSubmit()</script></main></html>`))
-
 func (g *authGateway) resume(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "GET" {
 		w.WriteHeader(405)
@@ -309,8 +311,8 @@ func (g *authGateway) resume(w http.ResponseWriter, r *http.Request) {
 		// a top-level same-origin document, then retry once before showing login.
 		if r.URL.Query().Get("entered") != "1" {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'")
-			io.WriteString(w, `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=/api/user/auth/tokenshop-gateway/resume?entered=1"><title>检查 New API 登录状态</title><p>正在检查 New API 登录状态… <a href="/api/user/auth/tokenshop-gateway/resume?entered=1">继续</a></p></html>`)
+			w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+			_ = gatewayLoadingPage.Execute(w, gatewayLoadingData{Checking: true})
 			return
 		}
 		g.nativeLogin(w, r, f.action)
@@ -321,8 +323,8 @@ func (g *authGateway) resume(w http.ResponseWriter, r *http.Request) {
 	// same-origin protects the redirect while retaining the browser origin for CSRF validation.
 	w.Header().Set("Referrer-Policy", "same-origin")
 	callback, _ := url.Parse(g.callback)
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' "+callback.Scheme+"://"+callback.Host+"; script-src 'nonce-"+f.csrf+"'; frame-ancestors 'none'; base-uri 'none'")
-	_ = gatewayPage.Execute(w, f.csrf)
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; form-action 'self' "+callback.Scheme+"://"+callback.Host+"; script-src 'nonce-"+f.csrf+"'; frame-ancestors 'none'; base-uri 'none'")
+	_ = gatewayLoadingPage.Execute(w, gatewayLoadingData{CSRF: f.csrf})
 }
 
 const gatewayResumeJS = `(()=>{const p='/api/user/auth/tokenshop-gateway/resume';let done=false;function check(){if(done)return;const path=location.pathname;if(path===p||(!/^\/(login|sign-in|register|sign-up|oauth|verify|reset|forgot|forgot-password|reset-password)(\/|$)/.test(path)&&document.cookie.split('; ').includes('new_api_has_session=1'))){done=true;location.replace(p)}};check();const timer=setInterval(()=>{check();if(done)clearInterval(timer)},250);setTimeout(()=>clearInterval(timer),600000)})();`

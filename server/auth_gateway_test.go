@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -83,6 +84,27 @@ func TestAuthGateway(t *testing.T) {
 	flow := w.Result().Cookies()[0]
 	if !flow.HttpOnly || !flow.Secure || flow.Path != "/" || flow.Name != "__Host-"+gatewayCookie {
 		t.Fatal("flow cookie protection")
+	}
+	w = browser("GET", gatewayPrefix+"resume", "", flow, nil, "")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "正在检查登录状态") ||
+		!strings.Contains(w.Body.String(), "resume?entered=1") ||
+		!strings.Contains(w.Body.String(), gatewayDuckGIFPath) ||
+		!strings.Contains(w.Body.String(), "prefers-reduced-motion") ||
+		!strings.Contains(w.Header().Get("Content-Security-Policy"), "img-src 'self'") ||
+		w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal("branded loading page missing or incorrectly secured", w.Code)
+	}
+	for _, asset := range []struct {
+		path, mime string
+		body       []byte
+	}{{gatewayDuckGIFPath, "image/gif", gatewayDuckGIF}, {gatewayDuckStillPath, "image/webp", gatewayDuckStill}} {
+		img := browser("GET", asset.path, "", nil, nil, "")
+		if img.Code != 200 || img.Header().Get("Content-Type") != asset.mime || !bytes.Equal(img.Body.Bytes(), asset.body) {
+			t.Fatal("gateway brand asset", asset.path, img.Code)
+		}
+		if bad := browser("POST", asset.path, "", nil, nil, ""); bad.Code != 405 {
+			t.Fatal("unexpected asset method", bad.Code)
+		}
 	}
 	w = browser("GET", gatewayPrefix+"resume?entered=1", "", flow, nil, "")
 	if w.Code != 303 || !strings.HasPrefix(w.Header().Get("Location"), "/login?redirect=") {
