@@ -19,6 +19,10 @@ type directoryUser struct {
 	Status       int
 	Role         int
 	LinkedUserID *int64
+	// New API's Unscoped user list includes GORM soft-deleted rows. Its native
+	// JSON field is DeletedAt; accept the snake_case spelling as well.
+	DeletedAt      *time.Time `json:"DeletedAt,omitempty"`
+	DeletedAtSnake *time.Time `json:"deleted_at,omitempty"`
 }
 type directoryResult struct {
 	Users       []directoryUser
@@ -55,6 +59,7 @@ func (a *app) syncDirectorySnapshot(ctx context.Context) error {
 		return err
 	}
 	seen := map[int64]bool{}
+	active := make([]int64, 0)
 	expected := -1
 	for page := 1; page <= 1000; page++ {
 		var data struct {
@@ -77,21 +82,41 @@ func (a *app) syncDirectorySnapshot(ctx context.Context) error {
 				return unavailable
 			}
 			seen[u.ID] = true
-			if _, err = tx.ExecContext(ctx, `INSERT INTO newapi_directory(id,username,email,status,seen,upstream_role) VALUES($1,$2,$3,$4,true,$5)
- ON CONFLICT(id) DO UPDATE SET username=excluded.username,email=excluded.email,status=excluded.status,seen=true,upstream_role=excluded.upstream_role,updated_at=now()`, u.ID, u.Username, u.Email, u.Status, u.Role); err != nil {
+			live := u.DeletedAt == nil && u.DeletedAtSnake == nil
+			if live {
+				active = append(active, u.ID)
+			}
+			if _, err = tx.ExecContext(ctx, `INSERT INTO newapi_directory(id,username,email,status,seen,upstream_role) VALUES($1,$2,$3,$4,$6,$5)
+ ON CONFLICT(id) DO UPDATE SET username=excluded.username,email=excluded.email,status=excluded.status,seen=excluded.seen,upstream_role=excluded.upstream_role,updated_at=now()
+ WHERE newapi_directory.updated_at <= transaction_timestamp() OR NOT excluded.seen`, u.ID, u.Username, u.Email, u.Status, u.Role, live); err != nil {
 				return err
 			}
 		}
 		if len(seen) == expected {
-			// Mark removed accounts only after a complete, validated snapshot.
-			ids := make([]int64, 0, len(seen))
-			for id := range seen {
-				ids = append(ids, id)
-			}
-			if _, err = tx.ExecContext(ctx, "UPDATE newapi_directory SET seen=false WHERE NOT(id=ANY($1))", pq.Array(ids)); err != nil {
+			// Count all returned records for pagination, but only non-deleted rows
+			// belong to the active directory. Avoid marking a just-verified account
+			// that was created after this snapshot started as absent.
+			if _, err = tx.ExecContext(ctx, "UPDATE newapi_directory SET seen=false WHERE NOT(id=ANY($1)) AND updated_at<=transaction_timestamp()", pq.Array(active)); err != nil {
 				return err
 			}
 			if federatedMode() {
+				// A manually linked account may not have a directory row yet.
+				if _, err = tx.ExecContext(ctx, `INSERT INTO newapi_directory(id,username,email,status,seen)
+					SELECT l.newapi_id,'','',2,false FROM newapi_links l
+					WHERE l.issuer=$1 AND l.created_at<=transaction_timestamp() AND NOT(l.newapi_id=ANY($2))
+					ON CONFLICT(id) DO NOTHING`, federationIssuer(), pq.Array(active)); err != nil {
+					return err
+				}
+				// Archive linked identities without deleting user, supplier, ledger
+				// or audit rows. Revocation applies to every session source.
+				if _, err = tx.ExecContext(ctx, `UPDATE users u SET enabled=false FROM newapi_links l,newapi_directory d
+					WHERE l.user_id=u.id AND l.issuer=$1 AND l.newapi_id=d.id AND NOT d.seen AND u.enabled`, federationIssuer()); err != nil {
+					return err
+				}
+				if _, err = tx.ExecContext(ctx, `DELETE FROM sessions s USING newapi_links l,newapi_directory d
+					WHERE s.user_id=l.user_id AND l.issuer=$1 AND l.newapi_id=d.id AND NOT d.seen`, federationIssuer()); err != nil {
+					return err
+				}
 				if _, err = tx.ExecContext(ctx, `DELETE FROM sessions s USING users u,newapi_links l,newapi_directory d,roles r
 					WHERE s.user_id=u.id AND s.auth_source='newapi' AND l.user_id=u.id AND l.issuer=$1 AND l.newapi_id=d.id AND r.id=u.role_id
 					AND (NOT d.seen OR d.status<>1 OR NOT (

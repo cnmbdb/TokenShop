@@ -17,7 +17,13 @@ type Role struct {
 }
 
 func listUsers(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u User) {
-	rows, e := tx.Query("SELECT " + fields + accounts + " ORDER BY u.id DESC")
+	query := "SELECT " + fields + accounts
+	args := []any{}
+	if federatedMode() {
+		query += " WHERE NOT EXISTS(SELECT 1 FROM newapi_links l JOIN newapi_directory d ON d.id=l.newapi_id WHERE l.user_id=u.id AND l.issuer=$1 AND NOT d.seen)"
+		args = append(args, federationIssuer())
+	}
+	rows, e := tx.Query(query+" ORDER BY u.id DESC", args...)
 	if e != nil {
 		internal(w, e)
 		return
@@ -155,6 +161,17 @@ func saveUser(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u User) {
 		detail = fmt.Sprintf("%s · 角色 #%d", email, in.RoleID)
 	} else {
 		var old int64
+		if federatedMode() {
+			var archived bool
+			if e = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM newapi_links l JOIN newapi_directory d ON d.id=l.newapi_id WHERE l.user_id=$1 AND l.issuer=$2 AND NOT d.seen)", in.ID, federationIssuer()).Scan(&archived); e != nil {
+				internal(w, e)
+				return
+			}
+			if archived {
+				fail(w, 409, "该 New API 账号已删除，历史记录已保留")
+				return
+			}
+		}
 		e = tx.QueryRow("SELECT email,role_id FROM users WHERE id=$1", in.ID).Scan(&email, &old)
 		if e == sql.ErrNoRows {
 			fail(w, 404, "账号不存在")
