@@ -78,7 +78,7 @@ function CLPolicy(){
   <label className="flex items-center justify-between gap-4 font-semibold">自动 CL · 新增托售账号自动准入
    <Switch checked={q.data?.AutoAdmit??false} disabled={!q.data||save.isPending||q.isFetching} onCheckedChange={v=>save.mutate(v)}/>
   </label>
-  <p className="text-sm text-muted-foreground">仅影响已审核供应商新添加的托售账号。关闭后仍自动建渠道和定价，需在算力池手动准入。已有渠道和官方后台手动添加的账号不受影响。</p>
+  <p className="text-sm text-muted-foreground">仅影响已审核供应商首次开启托售的账号。关闭后仍自动建渠道和定价，需在算力池手动准入。已有渠道和官方后台手动添加的账号不受影响。</p>
   {save.error&&<Notice error title="保存失败">{save.error.message}</Notice>}
  </Card>
 }

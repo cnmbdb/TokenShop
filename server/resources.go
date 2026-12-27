@@ -219,6 +219,10 @@ func (a *app) resources(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u Us
 		return
 	}
 	action := r.PathValue("action")
+	if action == "account-settings" || action == "update-settings" {
+		a.memberAccount(w, r, tx, u, in.ID, in.Settings, action == "update-settings")
+		return
+	}
 	var choice any
 	if in.Sale != nil {
 		if action != "start" && action != "manual" {
