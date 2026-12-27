@@ -61,7 +61,7 @@ type gatewayGrant struct {
 	expires time.Time
 }
 type authGateway struct {
-	origin, target             *url.URL
+	origin, target, legacy     *url.URL
 	clientID, secret, callback string
 	mu                         sync.Mutex
 	flows                      map[string]gatewayFlow
@@ -99,7 +99,7 @@ func newAuthGateway(origin, target, id, secret, callback string) (*authGateway, 
 		if len(keep) > 0 {
 			p.Out.Header.Set("Cookie", strings.Join(keep, "; "))
 		}
-		if _, ok := g.browserFlow(p.In); ok && navDocument(p.In) {
+		if _, ok := g.browserFlow(p.In); ok && strings.EqualFold(p.In.Host, g.origin.Host) && navDocument(p.In) {
 			p.Out.Header.Del("Accept-Encoding")
 			p.Out.Header.Del("If-None-Match")
 			p.Out.Header.Del("If-Modified-Since")
@@ -186,13 +186,41 @@ func (g *authGateway) reserved(w http.ResponseWriter) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("X-Frame-Options", "DENY")
 }
+
+// A previous public hostname may continue serving native API clients, but
+// never participates in issuing or exchanging new federation credentials.
+func (g *authGateway) setLegacy(raw string) error {
+	if raw == "" {
+		return nil
+	}
+	u, ok := exactOrigin(raw)
+	if !ok || u.Scheme != "https" || g.origin.Scheme != "https" || strings.EqualFold(u.Host, g.origin.Host) || strings.EqualFold(u.Host, g.target.Host) {
+		return fmt.Errorf("invalid legacy New API origin")
+	}
+	g.legacy = u
+	return nil
+}
 func (g *authGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/_tokenshop-auth/health" && r.Method == "GET" {
 		w.WriteHeader(204)
 		return
 	}
 	if !strings.EqualFold(r.Host, g.origin.Host) {
-		fail(w, 403, "访问地址不匹配")
+		if g.legacy == nil || !strings.EqualFold(r.Host, g.legacy.Host) {
+			fail(w, 403, "访问地址不匹配")
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, gatewayPrefix) || strings.HasPrefix(r.URL.Path, "/_tokenshop-auth/") {
+			fail(w, 403, "请从新的统一登录地址进入")
+			return
+		}
+		if navDocument(r) {
+			redirectCanonical(w, r, g.origin)
+			return
+		}
+		// API requests retain their original method/body; never redirect a
+		// model request or issue federation tokens from an alternate host.
+		g.proxy.ServeHTTP(w, r)
 		return
 	}
 	if r.URL.Path == gatewayTokenPath {
@@ -431,6 +459,9 @@ func (g *authGateway) exchange(w http.ResponseWriter, r *http.Request) {
 func runAuthGateway() {
 	g, e := newAuthGateway(os.Getenv("AUTH_GATEWAY_ORIGIN"), os.Getenv("NEW_API_URL"), os.Getenv("AUTH_GATEWAY_CLIENT_ID"), os.Getenv("AUTH_GATEWAY_CLIENT_SECRET"), os.Getenv("AUTH_GATEWAY_CALLBACK"))
 	if e != nil {
+		log.Fatal(e)
+	}
+	if e = g.setLegacy(os.Getenv("AUTH_GATEWAY_LEGACY_ORIGIN")); e != nil {
 		log.Fatal(e)
 	}
 	port := os.Getenv("PORT")

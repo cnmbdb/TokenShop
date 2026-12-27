@@ -196,3 +196,71 @@ func TestGatewayInvalidConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestLegacyPublicOrigin(t *testing.T) {
+	var requests int
+	native := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		if r.Method != "POST" || r.URL.Path != "/v1/chat/completions" || r.Header.Get("Authorization") != "Bearer synthetic" {
+			t.Error("legacy API request altered")
+		}
+		if body, _ := io.ReadAll(r.Body); string(body) != "{\"test\":true}" {
+			t.Error("legacy body changed")
+		}
+		io.WriteString(w, `{"ok":true}`)
+	}))
+	defer native.Close()
+	g, e := newAuthGateway("https://imtokenshop.test", native.URL, "shop", strings.Repeat("a", 48), "https://tokenshop.imtokenshop.test/api/federated/callback")
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = g.setLegacy("https://old.test"); e != nil {
+		t.Fatal(e)
+	}
+	call := func(method, path, host, accept string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, host+path, strings.NewReader(`{"test":true}`))
+		r.Header.Set("Authorization", "Bearer synthetic")
+		r.Header.Set("Accept", accept)
+		w := httptest.NewRecorder()
+		g.ServeHTTP(w, r)
+		return w
+	}
+	if w := call("POST", "/v1/chat/completions", "https://old.test", "application/json"); w.Code != 200 || requests != 1 {
+		t.Fatal("legacy API not preserved", w.Code)
+	}
+	if w := call("GET", "/login", "https://old.test", "text/html"); w.Code != 307 || w.Header().Get("Location") != "https://imtokenshop.test/login" {
+		t.Fatal("legacy browser not redirected", w.Code)
+	}
+	for _, path := range []string{gatewayPrefix + "authorize", gatewayTokenPath, gatewayScriptPath} {
+		if w := call("GET", path, "https://old.test", "text/html"); w.Code != 403 {
+			t.Fatal("legacy federation accepted", path, w.Code)
+		}
+	}
+	if w := call("POST", "/v1/chat/completions", "https://evil.test", "application/json"); w.Code != 403 || requests != 1 {
+		t.Fatal("untrusted host accepted", w.Code)
+	}
+}
+func TestLegacyShopRedirect(t *testing.T) {
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) })
+	h, e := legacyShopHandler(next, "https://shop.test", "https://old-shop.test")
+	if e != nil {
+		t.Fatal(e)
+	}
+	call := func(method, path, host string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(method, host+path, nil))
+		return w
+	}
+	if w := call("GET", "//evil.test/?a=1", "https://old-shop.test"); w.Code != 307 || !strings.HasPrefix(w.Header().Get("Location"), "https://shop.test/") {
+		t.Fatal("unsafe redirect", w.Header())
+	}
+	if w := call("POST", "/api/login", "https://old-shop.test"); w.Code != 403 {
+		t.Fatal("legacy login forwarded", w.Code)
+	}
+	if w := call("GET", "/api/federated/callback?code=secret", "https://old-shop.test"); w.Code != 403 {
+		t.Fatal("stale callback forwarded", w.Code)
+	}
+	if w := call("GET", "/", "https://shop.test"); w.Code != 204 {
+		t.Fatal("canonical blocked", w.Code)
+	}
+}

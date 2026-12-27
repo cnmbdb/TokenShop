@@ -473,6 +473,13 @@ func main() {
 		router.Handle("/", http.FileServer(http.Dir("/app/web")))
 		handler = router
 	}
+	if raw := os.Getenv("APP_LEGACY_ORIGIN"); raw != "" {
+		var err error
+		handler, err = legacyShopHandler(handler, origin, raw)
+		if err != nil {
+			log.Fatal(err)
+		}
+	}
 	s := http.Server{Addr: listen, Handler: handler, ReadTimeout: 10 * time.Second, WriteTimeout: 90 * time.Second, IdleTimeout: 60 * time.Second}
 	log.Fatal(s.ListenAndServe())
 }
