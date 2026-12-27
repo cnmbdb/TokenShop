@@ -3,11 +3,11 @@ import {useMutation,useQuery,useQueryClient} from "@tanstack/react-query";
 import {Store, SlidersHorizontal, RefreshCw, Server, Network, CheckCircle2, Circle, CircleAlert, LoaderCircle, MinusCircle} from "lucide-react";
 import {api} from "./identity";
 import {engineProgress,saleBusy,saleEditable,type SaleProgress,type EngineProgress} from "./sale-progress";
-import {Button,Card,CardHeader,CardTitle,CardContent,CardDescription,Label,Input,Switch,Badge,Notice,LoadingRows,Tabs,TabsContent,TabsList,TabsTrigger} from "./components/ui";
+import {Panel,Button,Card,CardHeader,CardTitle,CardContent,CardDescription,Label,Input,Switch,Badge,Notice,LoadingRows,Tabs,TabsContent,TabsList,TabsTrigger} from "./components/ui";
 
 type Config={ID:number;Provider:string;Enabled:boolean;Ratio:number;Models:string};
 export type Listing=Config&SaleProgress&{Name:string};
-export type Result={Defaults:Config[];Accounts:Listing[];Configured:boolean};
+export type Result={Defaults:Config[];Accounts:Listing[];Configured:boolean;AutoAdmit:boolean};
 type Platform={id:string;title:string};
 function state(v:Listing){
  if(v.Issue)return "需处理";
@@ -37,6 +37,7 @@ function Editor({value,locked,refresh}:{value:Config;locked:boolean;refresh:()=>
    </label>
    <Label className="grid gap-2">托售模型
      <Input required value={models} readOnly={locked} onChange={e=>setModels(e.target.value)} placeholder="多个模型用英文逗号分隔"/>
+     {locked&&<span className="text-xs text-muted-foreground">已有渠道，模型列表保留；可调整托售开关和倍率。</span>}
    </Label>
    <div className="grid gap-3 sm:grid-cols-2">
      <Label className="grid gap-2">定价方式
@@ -49,9 +50,42 @@ function Editor({value,locked,refresh}:{value:Config;locked:boolean;refresh:()=>
    <p className="text-xs leading-5 text-muted-foreground">按模型基准价 × {custom?ratio||"—":"1"} 计费。实际扣费还受 New API 用户分组优惠影响。{value.ID?"变更价格会短暂下架，校验通过后恢复。":"仅对后续新增账号生效，原有账号请单独设置。"}</p>
    {save.error&&<Notice error title="保存失败">{save.error.message}</Notice>}
    <div className="flex items-center justify-end gap-3">{save.isSuccess&&<span role="status" className="text-sm text-emerald-600">已保存</span>}
-     <Button disabled={save.isPending}>{save.isPending?"保存中…":value.ID?"保存并同步":"保存平台规则"}</Button>
+     <Button disabled={save.isPending}>{save.isPending?"保存中…":value.ID?"保存并同步 New API":"保存平台规则"}</Button>
    </div>
  </form>
+}
+type MemberSettings={Concurrency:number;Priority:number;LoadFactor?:number|null;Remark:string;AutoPauseOnExpiry:boolean;ExpiresAt:string};
+function AccountSettings({owner,value,refresh}:{owner:number;value:Listing;refresh:()=>void}){
+ const cache=useQueryClient();
+ const q=useQuery({queryKey:["member-account",owner,value.ID],queryFn:()=>api<MemberSettings>("center/account-settings",{ID:value.ID}),retry:false,staleTime:10000});
+ if(q.isPending)return <LoadingRows label="读取 Sub2API 账号配置…"/>;
+ if(q.isError)return <Notice error title="配置读取失败" retry={()=>q.refetch()}>{q.error.message}</Notice>;
+ return <AccountSettingsForm key={value.ID} value={value} settings={q.data} saved={next=>{cache.setQueryData(["member-account",owner,value.ID],next);refresh()}}/>;
+}
+function AccountSettingsForm({value,settings,saved}:{value:Listing;settings:MemberSettings;saved:(v:MemberSettings)=>void}){
+ const [concurrency,setConcurrency]=useState(String(settings.Concurrency));
+ const [priority,setPriority]=useState(String(settings.Priority));
+ const [load,setLoad]=useState(settings.LoadFactor==null?"":String(settings.LoadFactor));
+ const [remark,setRemark]=useState(settings.Remark||"");
+ const [pause,setPause]=useState(settings.AutoPauseOnExpiry);
+ const [expiry,setExpiry]=useState("");
+ const save=useMutation({mutationFn:()=>api<MemberSettings>("center/update-settings",{ID:value.ID,Settings:{Concurrency:Number(concurrency),Priority:Number(priority),LoadFactor:load?Number(load):null,Remark:remark,AutoPauseOnExpiry:pause,ExpiresAt:expiry?new Date(expiry).toISOString():""}}),onSuccess:next=>{setExpiry("");saved(next)}});
+ const toggle=useMutation({mutationFn:()=>api("center/"+(value.Active?"pause":"enable"),{ID:value.ID}),onSuccess:()=>saved(settings)});
+ return <div className="grid gap-3">
+  <label className="flex justify-between items-center gap-2 text-sm">账号调度<Switch aria-label="账号调度" checked={value.Active} disabled={toggle.isPending||save.isPending} onCheckedChange={()=>toggle.mutate()}/></label>
+  {toggle.error&&<Notice error title="调度修改失败">{toggle.error.message}</Notice>}
+  <form className="grid gap-3" onSubmit={e=>{e.preventDefault();if(!save.isPending)save.mutate()}}>
+   <div className="grid gap-3 sm:grid-cols-2"><Label className="grid gap-1.5">并发数<Input required type="number" min={1} max={100} value={concurrency} onChange={e=>{setConcurrency(e.target.value);save.reset()}}/></Label><Label className="grid gap-1.5">优先级<Input required type="number" min={0} max={1000} value={priority} onChange={e=>{setPriority(e.target.value);save.reset()}}/></Label></div>
+   <Label className="grid gap-1.5">负载因子<Input type="number" min={1} max={100} value={load} placeholder="留空保留原设置" onChange={e=>{setLoad(e.target.value);save.reset()}}/></Label>
+   <Label className="grid gap-1.5">备注<Input maxLength={500} value={remark} onChange={e=>{setRemark(e.target.value);save.reset()}}/></Label>
+   <label className="flex justify-between items-center gap-2 text-sm">过期自动暂停<Switch aria-label="过期自动暂停" checked={pause} onCheckedChange={v=>{setPause(v);save.reset()}}/></label>
+   <Label className="grid gap-1.5">现有过期时间 <span className="text-xs text-muted-foreground">{settings.ExpiresAt?new Date(settings.ExpiresAt).toLocaleString():"未设置"}</span>设置新过期时间（可选）<Input type="datetime-local" value={expiry} onChange={e=>{setExpiry(e.target.value);save.reset()}}/></Label>
+   <p className="text-xs text-muted-foreground">留空保留已有过期时间。修改只影响本账号。</p>
+   {save.error&&<Notice error title="保存失败">{save.error.message}</Notice>}
+   {save.isSuccess&&<p role="status" className="text-xs text-emerald-600">Sub2API 配置已同步</p>}
+   <Button disabled={save.isPending||toggle.isPending}>{save.isPending?"保存中…":"保存 Sub2API 配置"}</Button>
+  </form>
+ </div>;
 }
 function ConnectionStatus(){
  const q=useQuery({
@@ -72,7 +106,7 @@ function ConnectionStatus(){
   })}
  </div>;
 }
-export function WorkflowCards({value,submitting=false,manageAccount,children}:{value:Listing;submitting?:boolean;manageAccount?:()=>void;children?:React.ReactNode}){
+export function WorkflowCards({value,submitting=false,manageAccount,subConfig,children}:{value:Listing;submitting?:boolean;manageAccount?:()=>void;subConfig?:React.ReactNode;children?:React.ReactNode}){
  const [sub,native]=engineProgress(value,submitting);
  const sections=[{name:"Sub2API 内核",description:"账号绑定 · 中转服务",Icon:Server,progress:sub,detail:<>
    <div className="flex justify-between gap-2"><span>服务商</span><strong className="break-all text-right text-foreground">{({openai:"OpenAI",anthropic:"Claude",gemini:"Gemini"} as Record<string,string>)[value.Provider]||value.Provider}</strong></div>
@@ -89,7 +123,8 @@ export function WorkflowCards({value,submitting=false,manageAccount,children}:{v
      </div><Badge tone={progress.tone}>{progress.label}</Badge></div>
      <EngineSteps name={name} progress={progress}/>
      <div className="grid gap-2 rounded-lg bg-muted/50 px-3 py-2.5 text-xs text-muted-foreground">{detail}</div>
-     {index===0&&manageAccount&&<Button type="button" size="sm" variant="outline" className="mt-auto" onClick={manageAccount}>管理算力账号</Button>}
+     {index===0&&subConfig}
+     {index===0&&manageAccount&&<Button type="button" size="sm" variant="outline" className="mt-auto" onClick={manageAccount}>配置 Sub2API</Button>}
      {index===1&&children}
    </Card>)}
  </div>
@@ -126,36 +161,37 @@ export function SubmissionProgress({owner,resourceID,submitting}:{owner:number;r
      <p className="text-sm text-muted-foreground">等待 Sub2API 确认绑定后同步</p></Card>
  </div>;
 }
-export function Sales({owner,platforms}:{owner:number;platforms:readonly Platform[]}){
+export function Sales({owner,platforms,addAccount,onAccountChanged}:{owner:number;platforms:readonly Platform[];addAccount?:React.ReactNode;onAccountChanged?:()=>void}){
  const [platform,select]=useState("openai");
  const [editing,edit]=useState(0);
  const cache=useQueryClient();
  const q=useSaleListings(owner);
  if(q.isPending)return <div className="grid gap-3 md:grid-cols-2"><LoadingRows label="正在读取 Sub2API 配置…"/><LoadingRows label="正在读取 New API 配置…"/></div>;
  if(q.isError)return <Notice error title="托售配置加载失败" retry={()=>q.refetch()}>{q.error.message}</Notice>;
- const {Accounts,Defaults,Configured}=q.data;
+ const {Accounts,Defaults,Configured,AutoAdmit}=q.data;
+ const selected=Accounts.find(v=>v.ID===editing);
+ const refreshAll=()=>{void q.refetch();onAccountChanged?.()};
  const rule=Defaults.find(v=>v.Provider===platform)??{ID:0,Provider:platform,Enabled:false,Ratio:1,Models:""};
  const title=(p:string)=>platforms.find(v=>v.id===p)?.title??p;
  return <Card className="min-w-0 gap-4">
-   <CardHeader className="flex items-center justify-between"><CardTitle>渠道托售与定价</CardTitle><Button size="sm" variant="outline" onClick={()=>{void q.refetch();void cache.invalidateQueries({queryKey:["sale-connections"]})}}><RefreshCw/>刷新</Button></CardHeader>
+   <CardHeader className="flex flex-wrap items-center justify-between gap-3"><CardTitle>托售配置中心</CardTitle><div className="flex flex-wrap gap-2">{addAccount}<Button size="sm" variant="outline" onClick={()=>{void q.refetch();void cache.invalidateQueries({queryKey:["sale-connections"]})}}><RefreshCw/>刷新</Button></div></CardHeader>
    <CardContent className="grid min-w-0 gap-4">
      <ConnectionStatus/>
      {!Configured&&<Notice title="New API 尚未配置">账号仍可绑定 Sub2API；托售渠道需等待管理员完成 New API 系统连接配置。</Notice>}
      <Tabs defaultValue="list" className="min-w-0 gap-4">
        <TabsList><TabsTrigger value="list"><Store/>托售账号 · {Accounts.filter(v=>v.Listed).length}/{Accounts.length}</TabsTrigger><TabsTrigger value="rules"><SlidersHorizontal/>自动托售</TabsTrigger></TabsList>
        <TabsContent value="list" className="grid min-w-0 gap-3">
-         <CardDescription>每个账号独立配置两套内核，先绑定 Sub2API，再同步 New API 渠道。以下进度来自真实服务记录，准入与健康检查通过才会上架。</CardDescription>
-         {!Accounts.length&&<p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">暂无已绑定账号。可先设置自动托售规则。</p>}
+         <CardDescription>在当前页面添加账号，配置 Sub2API 调度和 New API 托售模型、倍率。系统自动创建专属分组、服务账号、密钥及渠道；不会向会员开放内核管理凭据。</CardDescription>
+         {!Accounts.length&&<p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">暂无托售账号。点击添加托售账号，完成授权和两套内核配置。</p>}
          {Accounts.map(v=><section key={v.ID} className="grid min-w-0 gap-3 rounded-xl border p-4">
            <div className="flex flex-wrap items-center justify-between gap-2">
              <div className="min-w-0"><strong className="break-all text-sm">{v.Name}</strong><p className="text-xs text-muted-foreground">{title(v.Provider)} · {v.Channel?"New API #"+v.Channel:"尚未分配渠道"}</p></div>
              <Badge tone={v.Listed?"success":v.Issue?"danger":"neutral"}>{state(v)}</Badge>
            </div>
-           <WorkflowCards value={v} manageAccount={()=>{const row=document.getElementById("supplier-resource-"+v.ID);if(row){row.focus({preventScroll:true});row.scrollIntoView({block:"center",behavior:"smooth"})}}}>
+           <WorkflowCards value={v} manageAccount={()=>edit(v.ID)}>
              <div className="grid gap-2">
                <p className="break-all text-xs text-muted-foreground">托售模型：{v.Models||"未设置"}</p>
-               <Button size="sm" variant="outline" disabled={!saleEditable(v)} onClick={()=>edit(editing===v.ID?0:v.ID)}>{editing===v.ID?"收起配置":"配置托售"}</Button>
-               {editing===v.ID&&saleEditable(v)&&<Editor value={v} locked={!!v.Channel} refresh={()=>{edit(0);void q.refetch()}}/>}
+               <Button size="sm" variant="outline" onClick={()=>edit(v.ID)}>配置托售</Button>
              </div>
            </WorkflowCards>
            {v.Listed&&<p className="break-all rounded-lg bg-muted px-3 py-2 text-xs">买家分组 <code className="select-all font-medium">ts_{owner}_{v.ID}</code> · 在 New API 创建令牌时选择此分组</p>}
@@ -170,5 +206,16 @@ export function Sales({owner,platforms}:{owner:number;platforms:readonly Platfor
        </TabsContent>
      </Tabs>
    </CardContent>
+   <Panel title={selected?"托售配置 · "+selected.Name:"托售配置"} trigger={null} open={!!selected} onOpenChange={open=>{if(!open)edit(0)}} className="w-[min(95vw,960px)]">
+    {selected&&<div className="grid gap-4">
+     <Notice title="双内核自助配置">{AutoAdmit?"平台已开启新托售账号自动准入，健康与额度检查通过后上架。":"平台未开启自动准入；完成配置后等待管理员审核。"}专属密钥与服务额度由系统管理。</Notice>
+     <WorkflowCards value={selected} subConfig={selected.AccountBound&&saleEditable(selected)?<AccountSettings key={selected.ID} owner={owner} value={selected} refresh={refreshAll}/>:<p className="text-xs text-muted-foreground">账号绑定完成且同步结束后可修改配置。</p>}>
+      {saleEditable(selected)?<Editor key={selected.ID} value={selected} locked={!!selected.Channel} refresh={refreshAll}/>:<Notice title="当前只读">授权、同步或异常核对完成后才能再次配置。</Notice>}
+     </WorkflowCards>
+     {selected.Issue&&<Notice error title="同步待处理">{selected.Issue}</Notice>}
+     {selected.Health.includes("余额不足")&&<Notice title="内部服务额度不足">请联系管理员补充该专属服务账号额度。会员不能自行发放平台额度。</Notice>}
+     <div className="flex justify-end"><Button variant="outline" onClick={()=>{refreshAll();void cache.invalidateQueries({queryKey:["member-account",owner,selected.ID]})}}><RefreshCw/>刷新进度</Button></div>
+    </div>}
+   </Panel>
  </Card>
 }

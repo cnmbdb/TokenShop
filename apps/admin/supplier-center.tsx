@@ -201,11 +201,11 @@ export function AddSource({ owner,onChanged, providers, routes={},ollamaModels=[
   const endpoints=routes[provider]?.[accountType==="api_key"?"payg":accountType];
   const [project,setProject]=useState("");
   const [options,setOptions]=useState(defaults);
-  const [saleMode,setSaleMode]=useState<SaleMode>("inherit");
+  const [saleMode,setSaleMode]=useState<SaleMode>("auto");
   const [saleModels,setSaleModels]=useState("");
   const [saleRate,setSaleRate]=useState("1");
 
-  function resetSale(){setSaleMode("inherit");setSaleModels("");setSaleRate("1")}
+  function resetSale(){setSaleMode("auto");setSaleModels("");setSaleRate("1")}
   const [advanced, setAdvanced] = useState(false);
   const [credentialError, setCredentialError] = useState("");
   const [mapping,setMapping]=useState<Record<string,string>>({});
@@ -230,7 +230,7 @@ export function AddSource({ owner,onChanged, providers, routes={},ollamaModels=[
   }
   const pickProvider = (id: string) => { if(id===provider)return;resetSale();setOptions(defaults);setMapping(defaultMapping(id));setProtocol("adaptive");select(id);setMethod(id==="gemini"?"google_one":"oauth");setProject(""); setAccountType(providerTypes[id]?.[0]?.id ?? "manual"); resetAuth(); start.reset(); };
   return (
-    <Panel title="添加算力账号" className="flex flex-col overflow-hidden w-[min(95vw,896px)]" scrollContent open={open} onOpenChange={next=>{if(busy)return;resetSale();setOpen(next);setMethod(provider==="gemini"?"google_one":"oauth");setAccountName("");setRemark("");setAdvanced(false);setProject("");setOptions(defaults);setMapping(defaultMapping(provider));setStep(1);resetAuth()}} trigger={<Button size="sm"><Plus />添加账号</Button>}>
+    <Panel title="添加托售账号 · 双内核配置" className="flex flex-col overflow-hidden w-[min(95vw,896px)]" scrollContent open={open} onOpenChange={next=>{if(busy)return;resetSale();setOpen(next);setMethod(provider==="gemini"?"google_one":"oauth");setAccountName("");setRemark("");setAdvanced(false);setProject("");setOptions(defaults);setMapping(defaultMapping(provider));setStep(1);resetAuth()}} trigger={<Button size="sm"><Plus />添加托售账号</Button>}>
       <form className="flex min-h-0 flex-col" onSubmit={(e) => {
         e.preventDefault(); const d = new FormData(e.currentTarget);
         setCredentialError("");
@@ -338,9 +338,9 @@ export function AddSource({ owner,onChanged, providers, routes={},ollamaModels=[
           </fieldset>}
           {authMethod==="apikey" && <Label key={provider+accountType} className="grid gap-2">{channel} API Key<Input type="password" autoComplete="off" required name="api_key" placeholder="请输入 API Key"/></Label>}
           <fieldset className="grid min-w-0 gap-3 rounded-xl border bg-muted/20 p-4">
-            <legend className="px-1 text-sm font-semibold">渠道托售</legend>
+            <legend className="px-1 text-sm font-semibold">New API 内核 · 托售配置</legend>
             <div className="flex flex-wrap gap-4">
-              {([["inherit","跟随平台规则"],["auto","自动 CL 托售"],["off","仅绑定账号"]] as const).map(([id,title])=>
+              {([["auto","直接配置双内核"],["inherit","跟随平台规则"],["off","仅绑定 Sub2API"]] as const).map(([id,title])=>
                 <label key={id} className="flex items-center gap-2 text-sm">
                   <input type="radio" name="sale-mode" checked={saleMode===id} onChange={()=>setSaleMode(id)}/>{title}
                 </label>)}
@@ -437,11 +437,10 @@ export function SupplierCenter({ id, name }: { id: number; name: string }) {
         </Button>
       </header>
       <Earnings data={data} />
-      <Sales owner={id} platforms={platformOptions}/>
+      <Sales owner={id} platforms={platformOptions} onAccountChanged={refreshCenter} addAccount={<AddSource owner={id} onChanged={refreshCenter} ollamaModels={data.OllamaModels} routes={data.Routes} providers={data.Providers ?? { openai: data.Enabled }} />}/>
       <Card className="min-w-0 gap-4">
         <CardHeader className="flex flex-wrap items-center justify-between gap-3">
           <CardTitle>算力账号 · {data.Accounts.length}</CardTitle>
-          <AddSource owner={id} onChanged={refreshCenter} ollamaModels={data.OllamaModels} routes={data.Routes} providers={data.Providers ?? { openai: data.Enabled }} />
         </CardHeader>
         <CardContent className="grid min-w-0 gap-3">
           <CardDescription>
@@ -455,7 +454,7 @@ export function SupplierCenter({ id, name }: { id: number; name: string }) {
             </Notice>
           )}
           {data.Accounts.length === 0 ? (
-            <Empty description="使用右上方的添加入口，选择可用平台并完成授权。">暂无算力账号</Empty>
+            <Empty description="在上方托售配置中心添加账号，选择平台并完成授权。">暂无算力账号</Empty>
           ) : (
             <Table>
               <TableHeader>

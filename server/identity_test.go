@@ -676,6 +676,79 @@ func testIdentity(t *testing.T, live bool) {
 			call(memberCookie, "sales", bad, 400)
 		}
 	})
+	t.Run("MemberSelfService", func(t *testing.T) {
+		var own, foreign int64
+		for owner, dst := range map[int64]*int64{2: &own, 1: &foreign} {
+			if err := scoped.QueryRow("INSERT INTO supplier_resources(owner_id,name,provider,group_id,status,stage,upstream_id) VALUES($1,'member-config','openai',77,'paused','ready',$2) RETURNING id", owner, 8000+owner).Scan(dst); err != nil {
+				t.Fatal(err)
+			}
+		}
+		current := map[string]any{"id": 8002, "platform": "openai", "concurrency": 10, "priority": 1, "notes": "old", "auto_pause_on_expired": true, "credentials": map[string]any{"api_key": "NEVER_EXPOSE"}, "group_ids": []int{77}}
+		var calls, updates int
+		mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			if r.URL.Path != "/api/v1/admin/accounts/8002" || r.Header.Get("x-api-key") != "test-key" {
+				t.Error("wrong upstream account")
+			}
+			if r.Method == "PUT" {
+				updates++
+				var input map[string]any
+				if json.NewDecoder(r.Body).Decode(&input) != nil {
+					t.Error("bad payload")
+				}
+				for k, v := range input {
+					switch k {
+					case "concurrency", "priority", "notes", "auto_pause_on_expired", "expires_at", "load_factor":
+						current[k] = v
+					default:
+						t.Errorf("unsafe field %s", k)
+					}
+				}
+			}
+			json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": current})
+		}))
+		defer mock.Close()
+		t.Setenv("SUB2API_URL", mock.URL)
+		t.Setenv("SUB2API_ADMIN_API_KEY", "test-key")
+		get := func(id int64) string { return fmt.Sprintf(`{"ID":%d}`, id) }
+		call(nil, "center/account-settings", get(own), 401)
+		call(memberCookie, "center/account-settings", get(foreign), 409)
+		call(memberCookie, "center/update-settings", fmt.Sprintf(`{"ID":%d,"Settings":{"Concurrency":2}}`, foreign), 409)
+		if calls != 0 {
+			t.Fatal("foreign account reached upstream")
+		}
+		response := call(memberCookie, "center/account-settings", get(own), 200).Body.String()
+		if strings.Contains(response, "NEVER_EXPOSE") || strings.Contains(response, "group_ids") || !strings.Contains(response, `"Concurrency":10`) {
+			t.Fatal("bad settings projection", response)
+		}
+		call(memberCookie, "center/update-settings", fmt.Sprintf(`{"ID":%d,"Settings":{"Concurrency":101,"Priority":1}}`, own), 400)
+		if updates != 0 {
+			t.Fatal("invalid settings reached upstream")
+		}
+		body := fmt.Sprintf(`{"ID":%d,"Settings":{"Concurrency":5,"Priority":2,"LoadFactor":3,"Remark":"member","AutoPauseOnExpiry":true}}`, own)
+		response = call(memberCookie, "center/update-settings", body, 200).Body.String()
+		if updates != 1 || !strings.Contains(response, `"Concurrency":5`) || !strings.Contains(response, `"LoadFactor":3`) {
+			t.Fatal("settings not verified", response)
+		}
+		call(admin, "cl-policy", `{"AutoAdmit":true}`, 204)
+		call(memberCookie, "sales", fmt.Sprintf(`{"ID":%d,"Models":"gpt-test","Ratio":1,"Enabled":true}`, own), 204)
+		var admitted bool
+		if err := scoped.QueryRow("SELECT pool_enabled FROM supplier_resources WHERE id=$1", own).Scan(&admitted); err != nil || !admitted {
+			t.Fatal("first-time admission", err)
+		}
+		call(memberCookie, "center/update-settings", body, 409)
+		if _, err := scoped.Exec("UPDATE sale_listings SET phase='synced' WHERE resource_id=$1", own); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := scoped.Exec("UPDATE supplier_resources SET pool_enabled=false WHERE id=$1", own); err != nil {
+			t.Fatal(err)
+		}
+		call(memberCookie, "sales", fmt.Sprintf(`{"ID":%d,"Models":"gpt-test","Ratio":1.2,"Enabled":true}`, own), 204)
+		if err := scoped.QueryRow("SELECT pool_enabled FROM supplier_resources WHERE id=$1", own).Scan(&admitted); err != nil || admitted {
+			t.Fatal("existing admin decision overridden", err)
+		}
+		call(admin, "cl-policy", `{"AutoAdmit":false}`, 204)
+	})
 	review(4, "suspended", "check", 204)
 	call(memberCookie, "sales", "", 403)
 	call(memberCookie, "sales", `{"Provider":"openai","Models":"a","Ratio":1}`, 403)

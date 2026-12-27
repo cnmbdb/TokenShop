@@ -49,9 +49,13 @@ func (a *app) sales(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u User) 
 	}
 	if r.Method == "GET" {
 		out := struct {
-			Defaults, Accounts []sale
-			Configured         bool
-		}{[]sale{}, []sale{}, os.Getenv("NEW_API_ACCESS_TOKEN") != "" && os.Getenv("NEW_API_USER_ID") != "" && os.Getenv("NEW_API_URL") != ""}
+			Defaults, Accounts    []sale
+			Configured, AutoAdmit bool
+		}{[]sale{}, []sale{}, os.Getenv("NEW_API_ACCESS_TOKEN") != "" && os.Getenv("NEW_API_USER_ID") != "" && os.Getenv("NEW_API_URL") != "", false}
+		if err := tx.QueryRow("SELECT auto_admit FROM cl_policy WHERE singleton").Scan(&out.AutoAdmit); err != nil {
+			internal(w, err)
+			return
+		}
 		rows, err := tx.Query("SELECT provider,models,enabled,ratio FROM sale_defaults WHERE owner_id=$1 ORDER BY provider", u.ID)
 		if err != nil {
 			internal(w, err)
@@ -117,8 +121,12 @@ func (a *app) sales(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u User) 
 		_, err = tx.Exec(`INSERT INTO sale_defaults(owner_id,provider,enabled,models,ratio) VALUES($1,$2,$3,$4,$5) ON CONFLICT(owner_id,provider) DO UPDATE SET enabled=excluded.enabled,models=excluded.models,ratio=excluded.ratio`, u.ID, v.Provider, v.Enabled, models, v.Ratio)
 	} else {
 		var old string
-		var existing bool
-		err = tx.QueryRow(`SELECT coalesce(s.models,array_to_string(r.models,','),''),r.channel_id IS NOT NULL FROM supplier_resources r LEFT JOIN sale_listings s ON s.resource_id=r.id WHERE r.owner_id=$1 AND r.id=$2 AND r.stage='ready' AND r.status IN ('active','paused') FOR UPDATE OF r`, u.ID, v.ID).Scan(&old, &existing)
+		var existing, hadListing bool
+		if _, err = tx.ExecContext(r.Context(), "SELECT pg_advisory_xact_lock(-$1::bigint)", v.ID); err != nil {
+			internal(w, err)
+			return
+		}
+		err = tx.QueryRow(`SELECT coalesce(s.models,array_to_string(r.models,','),''),r.channel_id IS NOT NULL,s.resource_id IS NOT NULL FROM supplier_resources r LEFT JOIN sale_listings s ON s.resource_id=r.id WHERE r.owner_id=$1 AND r.id=$2 AND r.stage='ready' AND r.status IN ('active','paused') AND coalesce(s.phase,'idle') NOT IN ('queued','provisioning','review') FOR UPDATE OF r`, u.ID, v.ID).Scan(&old, &existing, &hadListing)
 		if err == sql.ErrNoRows {
 			fail(w, 409, "账号尚未就绪或无权修改")
 			return
@@ -128,6 +136,12 @@ func (a *app) sales(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u User) 
 			return
 		}
 		if err == nil {
+			if v.Enabled && !existing && !hadListing {
+				if _, err = tx.Exec("UPDATE supplier_resources SET pool_enabled=true WHERE id=$1 AND owner_id=$2 AND (SELECT auto_admit FROM cl_policy WHERE singleton)", v.ID, u.ID); err != nil {
+					internal(w, err)
+					return
+				}
+			}
 			if _, err = tx.Exec("UPDATE supplier_resources SET checked_at=NULL,health='等待托售同步' WHERE id=$1", v.ID); err != nil {
 				internal(w, err)
 				return
