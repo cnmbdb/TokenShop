@@ -190,7 +190,10 @@ Sub2API 0.2.30 可在未设置 SUB2API_ADMIN_API_KEY 时通过 SUB2API_ADMIN_JWT
 前端托售表单回归：在 Node.js 22+ 环境运行 `cd apps/admin && npm ci && npm test`，覆盖继承规则、仅绑定、独立定价以及无效模型和倍率，避免错误配置进入授权和创建渠道流程。
 ## New API 用户目录与单点登录（本机 dev）
 
-账号管理中显示 New API 用户 ID、用户名、邮箱、状态、TokenShop 关联 ID。配置 `NEW_API_URL`、`NEW_API_USER_ID`、`NEW_API_ACCESS_TOKEN` 后每五分钟自动同步，也可由账号管理员手动触发。分页不完整或授权失败时保留上一次完整快照，并显示失败原因。不会同步密码、余额、角色或权限。
+账号管理中显示 New API 用户 ID、用户名、邮箱、状态、TokenShop 关联 ID。配置 `NEW_API_URL`、`NEW_API_USER_ID`、`NEW_API_ACCESS_TOKEN` 后每五分钟自动同步，也可由账号管理员手动触发。分页不完整或授权失败时保留上一次完整快照，并显示失败原因。不会同步密码、余额或管理令牌。统一登录模式下会核验 New API 官方角色，具体映射见下文。
+
+在 `AUTH_MODE=newapi`（独立授权网关）模式，New API 原生会话验证成功后，TokenShop 按可信的 New API 用户 ID 和角色自动进入对应后台：普通会员 (1) 进入会员中心，管理员 (10) 进入业务管理后台（算力、供应商、系统集成、邮件、插件、账号查看及审计），Root (100) 进入完整超级管理员后台。Root 专属账号及角色管理不授予普通管理员。角色变更后旧会话失效，目录同步每五分钟复查角色与账号状态；管理身份快照超过十分钟未能核验时要求重新登录。已关联账号禁止使用 TokenShop 本地密码登录或修改同步角色；未关联的应急管理员入口保持独立。不会按相同邮箱自动合并已有业务账号。真实浏览器角色回归可运行 `QA_ROLE_ONLY=1 bash deploy/qa/auth_gateway.sh`。
+
 
 ### 单点登录配置
 

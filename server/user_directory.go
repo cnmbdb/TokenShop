@@ -10,13 +10,14 @@ import (
 	"time"
 )
 
-// Only identity metadata is retained. Passwords, tokens, roles and balances
+// Only identity metadata and the official role are retained. Passwords, tokens and balances
 // are deliberately excluded from the synchronized directory.
 type directoryUser struct {
 	ID           int64
 	Username     string
 	Email        string
 	Status       int
+	Role         int
 	LinkedUserID *int64
 }
 type directoryResult struct {
@@ -76,8 +77,8 @@ func (a *app) syncDirectorySnapshot(ctx context.Context) error {
 				return unavailable
 			}
 			seen[u.ID] = true
-			if _, err = tx.ExecContext(ctx, `INSERT INTO newapi_directory(id,username,email,status,seen) VALUES($1,$2,$3,$4,true)
- ON CONFLICT(id) DO UPDATE SET username=excluded.username,email=excluded.email,status=excluded.status,seen=true,updated_at=now()`, u.ID, u.Username, u.Email, u.Status); err != nil {
+			if _, err = tx.ExecContext(ctx, `INSERT INTO newapi_directory(id,username,email,status,seen,upstream_role) VALUES($1,$2,$3,$4,true,$5)
+ ON CONFLICT(id) DO UPDATE SET username=excluded.username,email=excluded.email,status=excluded.status,seen=true,upstream_role=excluded.upstream_role,updated_at=now()`, u.ID, u.Username, u.Email, u.Status, u.Role); err != nil {
 				return err
 			}
 		}
@@ -89,6 +90,16 @@ func (a *app) syncDirectorySnapshot(ctx context.Context) error {
 			}
 			if _, err = tx.ExecContext(ctx, "UPDATE newapi_directory SET seen=false WHERE NOT(id=ANY($1))", pq.Array(ids)); err != nil {
 				return err
+			}
+			if federatedMode() {
+				if _, err = tx.ExecContext(ctx, `DELETE FROM sessions s USING users u,newapi_links l,newapi_directory d,roles r
+					WHERE s.user_id=u.id AND s.auth_source='newapi' AND l.user_id=u.id AND l.issuer=$1 AND l.newapi_id=d.id AND r.id=u.role_id
+					AND (NOT d.seen OR d.status<>1 OR NOT (
+						(d.upstream_role=100 AND u.role_id=2) OR
+						(d.upstream_role=10 AND r.builtin AND r.name=$2) OR
+						(d.upstream_role NOT IN(10,100) AND u.role_id=1)))`, federationIssuer(), federatedAdminRoleName); err != nil {
+					return err
+				}
 			}
 			if _, err = tx.ExecContext(ctx, "UPDATE newapi_directory_sync SET last_success=now(),last_attempt=now(),last_error='' WHERE singleton"); err != nil {
 				return err
@@ -107,7 +118,7 @@ func (a *app) directory(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u Us
 		internal(w, err)
 		return
 	}
-	rows, err := tx.Query("SELECT d.id,d.username,d.email,d.status,l.user_id FROM newapi_directory d LEFT JOIN newapi_links l ON l.newapi_id=d.id AND l.issuer=$1 WHERE d.seen ORDER BY d.id LIMIT 100000", directoryIssuer())
+	rows, err := tx.Query("SELECT d.id,d.username,d.email,d.status,d.upstream_role,l.user_id FROM newapi_directory d LEFT JOIN newapi_links l ON l.newapi_id=d.id AND l.issuer=$1 WHERE d.seen ORDER BY d.id LIMIT 100000", directoryIssuer())
 	if err != nil {
 		internal(w, err)
 		return
@@ -115,7 +126,7 @@ func (a *app) directory(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u Us
 	defer rows.Close()
 	for rows.Next() {
 		var v directoryUser
-		if err = rows.Scan(&v.ID, &v.Username, &v.Email, &v.Status, &v.LinkedUserID); err != nil {
+		if err = rows.Scan(&v.ID, &v.Username, &v.Email, &v.Status, &v.Role, &v.LinkedUserID); err != nil {
 			internal(w, err)
 			return
 		}

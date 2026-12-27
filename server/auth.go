@@ -165,10 +165,12 @@ func (a *app) auth(w http.ResponseWriter, r *http.Request) {
 	var id int64
 	var h []byte
 	query := "SELECT id,password_hash FROM users WHERE email=$1 AND enabled"
+	args := []any{email}
 	if federatedMode() {
-		query += " AND role_id<>1"
+		query += " AND role_id<>1 AND NOT EXISTS(SELECT 1 FROM newapi_links l WHERE l.user_id=users.id AND l.issuer=$2)"
+		args = append(args, federationIssuer())
 	}
-	e := a.db.QueryRow(query, email).Scan(&id, &h)
+	e := a.db.QueryRow(query, args...).Scan(&id, &h)
 	if e != nil && e != sql.ErrNoRows {
 		internal(w, e)
 		return
@@ -185,10 +187,12 @@ func (a *app) auth(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback()
 	query = "UPDATE users SET last_login=now() WHERE id=$1 AND enabled AND password_hash=$2"
+	args = []any{id, h}
 	if federatedMode() {
-		query += " AND role_id<>1"
+		query += " AND role_id<>1 AND NOT EXISTS(SELECT 1 FROM newapi_links l WHERE l.user_id=users.id AND l.issuer=$3)"
+		args = append(args, federationIssuer())
 	}
-	e = tx.QueryRow(query+" RETURNING id", id, h).Scan(&id)
+	e = tx.QueryRow(query+" RETURNING id", args...).Scan(&id)
 	if e == nil {
 		_, e = tx.Exec("INSERT INTO sessions(digest,user_id,expires) VALUES($1,$2,now()+interval '12 hours')", digest(s), id)
 	}
@@ -240,14 +244,41 @@ func (a *app) guard(perm string, next endpoint) http.HandlerFunc {
 			return
 		}
 		if federatedMode() {
-			var blocked bool
-			if e = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM newapi_links l JOIN newapi_directory d ON d.id=l.newapi_id WHERE l.user_id=$1 AND l.issuer=$2 AND (NOT d.seen OR d.status<>1) AND EXISTS(SELECT 1 FROM sessions s WHERE s.digest=$3 AND s.auth_source='newapi'))", u.ID, federationIssuer(), token(r)).Scan(&blocked); e != nil {
-				internal(w, e)
+			var source string
+			if e = tx.QueryRow("SELECT auth_source FROM sessions WHERE digest=$1", token(r)).Scan(&source); e != nil {
+				fail(w, 401, "请重新登录")
 				return
 			}
-			if blocked {
-				fail(w, 401, "New API 账号不可用")
-				return
+			if source == "newapi" {
+				var upstream int
+				var seen, fresh bool
+				var status int
+				e = tx.QueryRow(`SELECT d.upstream_role,d.status,d.seen,d.updated_at>now()-interval '10 minutes'
+					FROM newapi_links l JOIN newapi_directory d ON d.id=l.newapi_id
+					WHERE l.user_id=$1 AND l.issuer=$2`, u.ID, federationIssuer()).Scan(&upstream, &status, &seen, &fresh)
+				if e != nil || status != 1 || !seen {
+					fail(w, 401, "New API 账号不可用")
+					return
+				}
+				expected, err := federatedRole(tx, upstream)
+				if err != nil {
+					internal(w, err)
+					return
+				}
+				if u.RoleID != expected || (expected != member && !fresh) {
+					fail(w, 401, "New API 权限已变更或暂不可验证，请重新登录")
+					return
+				}
+			} else {
+				var linked bool
+				if e = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM newapi_links WHERE user_id=$1 AND issuer=$2)", u.ID, federationIssuer()).Scan(&linked); e != nil {
+					internal(w, e)
+					return
+				}
+				if linked {
+					fail(w, 401, "请使用 New API 统一登录")
+					return
+				}
 			}
 		}
 		if !u.can(perm) {
@@ -268,9 +299,16 @@ func done(w http.ResponseWriter, tx *sql.Tx, e error) {
 	w.WriteHeader(204)
 }
 func (a *app) password(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u User) {
-	if federatedMode() && u.RoleID == member {
-		fail(w, 403, "请在 New API 管理密码")
-		return
+	if federatedMode() {
+		var linked bool
+		if e := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM newapi_links WHERE user_id=$1 AND issuer=$2)", u.ID, federationIssuer()).Scan(&linked); e != nil {
+			internal(w, e)
+			return
+		}
+		if u.RoleID == member || linked {
+			fail(w, 403, "请在 New API 管理密码")
+			return
+		}
 	}
 	var in struct{ Current, Password string }
 	if !decode(w, r, &in) {

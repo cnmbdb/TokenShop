@@ -258,7 +258,7 @@ export function Account({ user }: { user: User }) {
   const verify=useMutation({mutationFn:(Code:string)=>api("mail/verify",{Current:current,Code}),onSuccess:()=>{setCurrent("");setVerifyOpen(false);client.invalidateQueries({queryKey:["me"]});}});
   const logout = useLogout();
   const config=useSSOConfig();
-  const federation=useFederation();const unified=Boolean(federation.data?.Enabled);const unifiedMember=unified&&user.RoleID===1;
+  const federation=useFederation();const unified=Boolean(federation.data?.Enabled);const unifiedMember=unified&&(user.RoleID===1||Boolean(user.NewAPIID));
   const jump=useMutation({mutationFn:()=>jumpNewAPI(config.data!)});
   const federatedLink=useMutation({mutationFn:()=>api<{URL:string}>("federated/link",{}),onSuccess:v=>location.assign(v.URL)});
   const link=useMutation({mutationFn:()=>browserSSO("link")});
@@ -403,6 +403,7 @@ function UserEdit({ user, roles }: { user?: User; roles: Role[] }) {
     if (!panel.open) toggle(user?.Enabled ?? true);
   }, [panel.open, user?.Enabled]);
   const title = user ? "编辑账号" : "创建账号";
+  const linked = Boolean(user?.NewAPIID);
   return (
     <Panel
       {...panel}
@@ -458,14 +459,18 @@ function UserEdit({ user, roles }: { user?: User; roles: Role[] }) {
         )}
         <label className="grid gap-2">
           账号角色
-          <SelectField
+          {linked ? <>
+            <Input value={user?.Role ?? ""} readOnly aria-label="账号角色" />
+            <input type="hidden" name="RoleID" value={user?.RoleID} />
+            <span className="text-xs text-muted-foreground">角色由 New API 同步，请在 New API 修改。</span>
+          </> : <SelectField
             label="账号角色"
             name="RoleID"
             required
             defaultValue={String(user?.RoleID ?? 1)}
             className="w-full"
-            items={roles.map((r) => ({ value: String(r.ID), label: r.Name }))}
-          />
+            items={roles.filter(r=>r.Name!=="New API 管理员").map((r) => ({ value: String(r.ID), label: r.Name }))}
+          />}
         </label>
         <p className="text-xs text-muted-foreground">
           授予后台权限前请独立核实账号归属。保存修改将注销该账号的全部会话。
@@ -569,7 +574,7 @@ function useList<T>(id: string, enabled = true) {
     enabled,
   });
 }
-type DirectoryRow={ID:number;Username:string;Email:string;Status:number;LinkedUserID:number|null};
+type DirectoryRow={ID:number;Username:string;Email:string;Status:number;Role:number;LinkedUserID:number|null};
 type DirectorySnapshot={Users:DirectoryRow[];LastSuccess:string|null;LastAttempt:string|null;Error:string};
 function NewAPIDirectory({canSync}:{canSync:boolean}){
  const [term,search]=useState("");const federation=useFederation();
@@ -579,7 +584,7 @@ function NewAPIDirectory({canSync}:{canSync:boolean}){
  const sync=useMutation({mutationFn:()=>api("newapi-directory",{}),onSettled:()=>q.refetch()});
  const rows=(q.data?.Users||[]).filter(v=>[v.ID,v.Username,v.Email].join(" ").toLowerCase().includes(term.trim().toLowerCase()));
  return <Card className="gap-3 p-4">
-  <div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="font-semibold">New API 用户目录</h2><p className="text-sm text-muted-foreground">每 5 分钟自动同步；不复制密码、余额或后台权限。</p></div>
+  <div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="font-semibold">New API 用户目录</h2><p className="text-sm text-muted-foreground">每 5 分钟自动同步账号状态与角色；不复制密码或余额。</p></div>
    <div className="flex flex-wrap items-center gap-2"><Badge tone={q.data?.Error?"warning":q.data?.LastSuccess?"success":"neutral"}>{q.data?.Error?"同步异常":q.data?.LastSuccess?"已同步":"尚未同步"}</Badge>{canSync&&<Button variant="outline" size="sm" disabled={sync.isPending} onClick={()=>sync.mutate()}><RefreshCw className={sync.isPending?"animate-spin":""}/>{sync.isPending?"正在同步…":"立即同步"}</Button>}</div>
   </div>
   {q.data?.LastSuccess&&<p className="text-xs text-muted-foreground">最近成功：{new Date(q.data.LastSuccess).toLocaleString()}</p>}
@@ -587,7 +592,7 @@ function NewAPIDirectory({canSync}:{canSync:boolean}){
   {errorText(sync.error)}
   {q.isPending?<LoadingRows label="正在读取 New API 用户目录…"/>:q.isError?<Notice title="目录加载失败" error retry={()=>q.refetch()}/>:<>
    <div className="flex flex-wrap items-center justify-between gap-2"><SearchField aria-label="搜索 New API 用户" placeholder="搜索 ID、用户名或邮箱" value={term} onChange={(e)=>search(e.target.value)} onClear={()=>search("")}/><Badge>{rows.length} 条</Badge></div>
-   <Table><TableHeader><TableRow>{["New API ID","用户名","邮箱","状态","TokenShop 关联"].map(h=><TableHead key={h}>{h}</TableHead>)}</TableRow></TableHeader><TableBody>{rows.map(v=><TableRow key={v.ID}><TableCell>#{v.ID}</TableCell><TableCell>{v.Username}</TableCell><TableCell>{v.Email||"未填写"}</TableCell><TableCell><Badge tone={v.Status===1?"success":"danger"}>{v.Status===1?"正常":"停用"}</Badge></TableCell><TableCell>{v.LinkedUserID?<Badge tone="success">已关联 #{v.LinkedUserID}</Badge>:<div className="flex items-center gap-2"><Badge>未关联</Badge>{canSync&&federation.data?.Enabled&&v.Status===1&&<Button variant="outline" size="sm" onClick={()=>{link.reset();setLocalID("");setLinkTarget(v.ID);}}>关联原会员</Button>}</div>}</TableCell></TableRow>)}</TableBody></Table>
+   <Table><TableHeader><TableRow>{["New API ID","用户名","邮箱","角色","状态","TokenShop 关联"].map(h=><TableHead key={h}>{h}</TableHead>)}</TableRow></TableHeader><TableBody>{rows.map(v=><TableRow key={v.ID}><TableCell>#{v.ID}</TableCell><TableCell>{v.Username}</TableCell><TableCell>{v.Email||"未填写"}</TableCell><TableCell><Badge>{v.Role===100?"超级管理员":v.Role===10?"管理员":v.Role===1?"普通会员":"未确认"}</Badge></TableCell><TableCell><Badge tone={v.Status===1?"success":"danger"}>{v.Status===1?"正常":"停用"}</Badge></TableCell><TableCell>{v.LinkedUserID?<Badge tone="success">已关联 #{v.LinkedUserID}</Badge>:<div className="flex items-center gap-2"><Badge>未关联</Badge>{canSync&&federation.data?.Enabled&&v.Status===1&&<Button variant="outline" size="sm" onClick={()=>{link.reset();setLocalID("");setLinkTarget(v.ID);}}>关联原会员</Button>}</div>}</TableCell></TableRow>)}</TableBody></Table>
    <Panel title="关联原 TokenShop 会员" trigger={null} open={linkTarget!==null} onOpenChange={v=>{if(!v)setLinkTarget(null)}}><form className="grid gap-4" onSubmit={e=>{e.preventDefault();link.mutate()}}><Notice title="请核实账号归属">仅将已确认同一人的 New API #{linkTarget} 与原 TokenShop 会员 ID 关联，不按邮箱自动合并，不改托售与收益。</Notice><label className="grid gap-2">原 TokenShop 会员 ID<Input type="number" min={1} value={localID} required onChange={e=>setLocalID(e.target.value)}/></label>{errorText(link.error)}<Button disabled={link.isPending}>确认关联</Button></form></Panel>
    {!rows.length&&<Empty>{term?"没有匹配的 New API 用户":"暂无已同步用户"}</Empty>}
   </>}

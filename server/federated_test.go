@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
@@ -53,11 +54,15 @@ func TestFederatedClientPreservesMembers(t *testing.T) {
 	if _, e = scoped.Exec("INSERT INTO supplier_earnings(event_id,owner_id,resource_id,amount,status,earned_at) VALUES('existing',$1,$2,12.34,'settled',now())", oldID, resourceID); e != nil {
 		t.Fatal(e)
 	}
-	nativeUser := newAPIBrowserUser{ID: 101, Username: "legacy", Email: "old@example.test", Status: 1}
+	nativeUser := newAPIBrowserUser{ID: 101, Username: "legacy", Email: "old@example.test", Status: 1, Role: 1}
 	native := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/user/auth/refresh" {
 			http.SetCookie(w, &http.Cookie{Name: "new_api_refresh", Value: "new-native", HttpOnly: true, Secure: true, Path: "/api/user/auth"})
 			respond(w, map[string]any{"success": true, "data": map[string]any{"access_token": "never-transmitted", "user": nativeUser}})
+			return
+		}
+		if r.URL.Path == "/api/user/" {
+			respond(w, map[string]any{"success": true, "data": map[string]any{"items": []newAPIBrowserUser{nativeUser}, "total": 1, "page": 1, "page_size": 100}})
 			return
 		}
 		if r.URL.Path == "/api/user/101" {
@@ -255,8 +260,71 @@ func TestFederatedClientPreservesMembers(t *testing.T) {
 		}
 	}
 	me = request("GET", "/api/me", "", session)
-	if json.Unmarshal(me.Body.Bytes(), &user) != nil || user.ID == oldID || user.RoleID != member {
-		t.Fatal("new user not least privilege")
+	if json.Unmarshal(me.Body.Bytes(), &user) != nil || user.ID == oldID || user.RoleID != root {
+		t.Fatal("verified New API Root did not gain root access", me.Code)
+	}
+	if w := request("GET", "/api/roles", "", session); w.Code != 200 {
+		t.Fatal("root configuration backend unavailable", w.Code)
+	}
+	if w := request("GET", "/api/roles", "", adminCookie); w.Code != 200 {
+		t.Fatal("separate emergency root should still work", w.Code)
+	}
+	// The same immutable New API identity is demoted without losing ownership.
+	nativeUser.Role = 10
+	p, cookie = flow()
+	good = request("GET", p, "", cookie)
+	var adminSession *http.Cookie
+	for _, c := range good.Result().Cookies() {
+		if c.Name == "ts_session" {
+			adminSession = c
+		}
+	}
+	if adminSession == nil {
+		t.Fatal("missing administrator session")
+	}
+	if w := request("GET", "/api/roles", "", session); w.Code != 401 {
+		t.Fatal("old root session survived role change", w.Code)
+	}
+	me = request("GET", "/api/me", "", adminSession)
+	var adminUser User
+	if json.Unmarshal(me.Body.Bytes(), &adminUser) != nil || adminUser.ID != user.ID || adminUser.Role != federatedAdminRoleName || adminUser.RoleID == root {
+		t.Fatal("administrator identity/role mismatch", me.Code, me.Body.String())
+	}
+	if w := request("GET", "/api/extensions/newapi-navigation", "", adminSession); w.Code != 200 {
+		t.Fatal("admin cannot configure extensions", w.Code)
+	}
+	if w := request("GET", "/api/roles", "", adminSession); w.Code != 403 {
+		t.Fatal("admin gained root-only permissions", w.Code)
+	}
+	// A directory role change blocks the existing privileged session even before a fresh login.
+	nativeUser.Role = 1
+	if e = a.syncDirectorySnapshot(context.Background()); e != nil {
+		t.Fatal(e)
+	}
+	if w := request("GET", "/api/me", "", adminSession); w.Code != 401 {
+		t.Fatal("downgraded administrator remained logged in", w.Code)
+	}
+	nativeUser.Role = 10
+	if e = a.syncDirectorySnapshot(context.Background()); e != nil {
+		t.Fatal(e)
+	}
+	if w := request("GET", "/api/me", "", adminSession); w.Code != 401 {
+		t.Fatal("revoked session revived", w.Code)
+	}
+	nativeUser.Role = 1
+	p, cookie = flow()
+	good = request("GET", p, "", cookie)
+	for _, c := range good.Result().Cookies() {
+		if c.Name == "ts_session" {
+			session = c
+		}
+	}
+	me = request("GET", "/api/me", "", session)
+	if json.Unmarshal(me.Body.Bytes(), &adminUser) != nil || adminUser.ID != user.ID || adminUser.RoleID != member {
+		t.Fatal("demoted user did not retain ID", me.Code)
+	}
+	if w := request("GET", "/api/extensions/newapi-navigation", "", session); w.Code != 403 {
+		t.Fatal("member retained management access", w.Code)
 	}
 	if _, e = scoped.Exec("UPDATE newapi_directory SET status=2 WHERE id=102"); e != nil {
 		t.Fatal(e)
@@ -267,8 +335,7 @@ func TestFederatedClientPreservesMembers(t *testing.T) {
 	if e = scoped.QueryRow("SELECT count(*) FROM users").Scan(&count); e != nil || count != 3 {
 		t.Fatal("unexpected member count")
 	}
-	// Root login is never inferred from upstream role. The old local Root must
-	// authenticate and bind to a verified upstream Root explicitly.
+	// Existing local Root ownership still requires explicit dual authentication.
 	nativeUser = newAPIBrowserUser{ID: 103, Username: "not-root", Status: 1, Role: 10}
 	p, cookie = flow(adminCookie)
 	denied := request("GET", p, "", cookie, adminCookie)
@@ -290,10 +357,31 @@ func TestFederatedClientPreservesMembers(t *testing.T) {
 	if json.Unmarshal(me.Body.Bytes(), &user) != nil || user.ID != 1 || user.RoleID != root {
 		t.Fatal("root binding did not preserve local privilege", me.Code)
 	}
+	if w := request("POST", "/api/federated/admin-login", `{"Email":"root@example.test","Password":"root-example-password"}`); w.Code != 401 {
+		t.Fatal("linked root could bypass New API", w.Code)
+	}
 	p, cookie = flow()
 	linked = request("GET", p, "", cookie)
 	if linked.Header().Get("Location") != "/" {
 		t.Fatal("root subsequent native login failed")
 	}
-
+	nativeUser = newAPIBrowserUser{ID: 101, Username: "legacy", Email: "old@example.test", Status: 1, Role: 10}
+	p, cookie = flow()
+	good = request("GET", p, "", cookie)
+	for _, c := range good.Result().Cookies() {
+		if c.Name == "ts_session" {
+			session = c
+		}
+	}
+	me = request("GET", "/api/me", "", session)
+	if json.Unmarshal(me.Body.Bytes(), &user) != nil || user.ID != oldID || user.Role != federatedAdminRoleName {
+		t.Fatal("existing member promotion did not preserve identity", me.Code)
+	}
+	if w := request("POST", "/api/federated/admin-login", `{"Email":"old@example.test","Password":"old-long-password"}`); w.Code != 401 {
+		t.Fatal("former member password gained administrator access", w.Code)
+	}
+	var owner int64
+	if e = scoped.QueryRow("SELECT owner_id FROM supplier_earnings WHERE event_id='existing'").Scan(&owner); e != nil || owner != oldID {
+		t.Fatal("promotion changed business data", e)
+	}
 }
