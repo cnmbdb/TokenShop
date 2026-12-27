@@ -1,9 +1,9 @@
 import {useState} from "react";
 import {useMutation,useQuery,useQueryClient} from "@tanstack/react-query";
-import {Store, SlidersHorizontal, RefreshCw, Server, Network, CheckCircle2, Circle, CircleAlert, LoaderCircle, MinusCircle} from "lucide-react";
+import {RefreshCw, Server, Network, CheckCircle2, Circle, CircleAlert, LoaderCircle, MinusCircle} from "lucide-react";
 import {api} from "./identity";
 import {engineProgress,saleBusy,saleEditable,type SaleProgress,type EngineProgress} from "./sale-progress";
-import {Panel,Button,Card,CardHeader,CardTitle,CardContent,CardDescription,Label,Input,Switch,Badge,Notice,LoadingRows,Tabs,TabsContent,TabsList,TabsTrigger} from "./components/ui";
+import {Panel,Button,Card,CardHeader,CardTitle,CardContent,CardDescription,Label,Input,Switch,Badge,Notice,LoadingRows} from "./components/ui";
 
 type Config={ID:number;Provider:string;Enabled:boolean;Ratio:number;Models:string};
 export type Listing=Config&SaleProgress&{Name:string};
@@ -87,7 +87,7 @@ function AccountSettingsForm({value,settings,saved}:{value:Listing;settings:Memb
   </form>
  </div>;
 }
-function ConnectionStatus(){
+export function ConnectionStatus(){
  const q=useQuery({
    queryKey:["sale-connections"],
    queryFn:()=>api<Record<"sub2api"|"newapi",{Status:string;Ms:number}>>("sale-connections"),
@@ -161,7 +161,7 @@ export function SubmissionProgress({owner,resourceID,submitting}:{owner:number;r
      <p className="text-sm text-muted-foreground">等待 Sub2API 确认绑定后同步</p></Card>
  </div>;
 }
-export function Sales({owner,platforms,addAccount,onAccountChanged}:{owner:number;platforms:readonly Platform[];addAccount?:React.ReactNode;onAccountChanged?:()=>void}){
+export function Sales({owner,platforms,section,addAccount,onAccountChanged}:{owner:number;platforms:readonly Platform[];section:"list"|"rules";addAccount?:React.ReactNode;onAccountChanged?:()=>void}){
  const [platform,select]=useState("openai");
  const [editing,edit]=useState(0);
  const cache=useQueryClient();
@@ -174,13 +174,15 @@ export function Sales({owner,platforms,addAccount,onAccountChanged}:{owner:numbe
  const rule=Defaults.find(v=>v.Provider===platform)??{ID:0,Provider:platform,Enabled:false,Ratio:1,Models:""};
  const title=(p:string)=>platforms.find(v=>v.id===p)?.title??p;
  return <Card className="min-w-0 gap-4">
-   <CardHeader className="flex flex-wrap items-center justify-between gap-3"><CardTitle>托售配置中心</CardTitle><div className="flex flex-wrap gap-2">{addAccount}<Button size="sm" variant="outline" onClick={()=>{void q.refetch();void cache.invalidateQueries({queryKey:["sale-connections"]})}}><RefreshCw/>刷新</Button></div></CardHeader>
+   <CardHeader className="flex flex-wrap items-center justify-between gap-3">
+     <div className="space-y-1.5"><CardTitle>{section==="list"?"托售账号":"自动托售"}</CardTitle>
+       <CardDescription>{section==="list"?`已上架 ${Accounts.filter(v=>v.Listed).length} / 全部 ${Accounts.length} 个账号`:"为新加入的账号预设托售模型与定价规则。"}</CardDescription>
+     </div>
+     <div className="flex flex-wrap gap-2">{section==="list"&&addAccount}<Button size="sm" variant="outline" disabled={q.isFetching} onClick={()=>void q.refetch()}><RefreshCw/>刷新</Button></div>
+   </CardHeader>
    <CardContent className="grid min-w-0 gap-4">
-     <ConnectionStatus/>
      {!Configured&&<Notice title="New API 尚未配置">账号仍可绑定 Sub2API；托售渠道需等待管理员完成 New API 系统连接配置。</Notice>}
-     <Tabs defaultValue="list" className="min-w-0 gap-4">
-       <TabsList><TabsTrigger value="list"><Store/>托售账号 · {Accounts.filter(v=>v.Listed).length}/{Accounts.length}</TabsTrigger><TabsTrigger value="rules"><SlidersHorizontal/>自动托售</TabsTrigger></TabsList>
-       <TabsContent value="list" className="grid min-w-0 gap-3">
+     {section==="list"?<div className="grid min-w-0 gap-3">
          <CardDescription>在当前页面添加账号，配置 Sub2API 调度和 New API 托售模型、倍率。系统自动创建专属分组、服务账号、密钥及渠道；不会向会员开放内核管理凭据。</CardDescription>
          {!Accounts.length&&<p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">暂无托售账号。点击添加托售账号，完成授权和两套内核配置。</p>}
          {Accounts.map(v=><section key={v.ID} className="grid min-w-0 gap-3 rounded-xl border p-4">
@@ -199,14 +201,12 @@ export function Sales({owner,platforms,addAccount,onAccountChanged}:{owner:numbe
            {v.Health.includes("倍率不一致")&&v.Enabled&&<Notice title="价格发生变化">系统已暂停托售。请在配置托售中确认倍率，保存后重新同步。</Notice>}
            {v.Issue&&<Notice error title="同步未完成">{v.Issue}</Notice>}
          </section>)}
-       </TabsContent>
-       <TabsContent value="rules" className="grid gap-4">
+       </div>:<div className="grid gap-4">
          <Label className="grid gap-2">平台<select className="h-10 rounded-lg border bg-background px-3" value={platform} onChange={e=>select(e.target.value)}>{platforms.map(v=><option value={v.id} key={v.id}>{v.title}{Defaults.some(d=>d.Provider===v.id&&d.Enabled)?" · 已开启":""}</option>)}</select></Label>
          <Editor key={platform} value={rule} locked={false} refresh={()=>void q.refetch()}/>
-       </TabsContent>
-     </Tabs>
+       </div>}
    </CardContent>
-   <Panel title={selected?"托售配置 · "+selected.Name:"托售配置"} trigger={null} open={!!selected} onOpenChange={open=>{if(!open)edit(0)}} className="w-[min(95vw,960px)]">
+   {section==="list"&&<Panel title={selected?"托售配置 · "+selected.Name:"托售配置"} trigger={null} open={!!selected} onOpenChange={open=>{if(!open)edit(0)}} className="w-[min(95vw,960px)]">
     {selected&&<div className="grid gap-4">
      <Notice title="双内核自助配置">{AutoAdmit?"平台已开启新托售账号自动准入，健康与额度检查通过后上架。":"平台未开启自动准入；完成配置后等待管理员审核。"}专属密钥与服务额度由系统管理。</Notice>
      <WorkflowCards value={selected} subConfig={selected.AccountBound&&saleEditable(selected)?<AccountSettings key={selected.ID} owner={owner} value={selected} refresh={refreshAll}/>:<p className="text-xs text-muted-foreground">账号绑定完成且同步结束后可修改配置。</p>}>
@@ -216,6 +216,6 @@ export function Sales({owner,platforms,addAccount,onAccountChanged}:{owner:numbe
      {selected.Health.includes("余额不足")&&<Notice title="内部服务额度不足">请联系管理员补充该专属服务账号额度。会员不能自行发放平台额度。</Notice>}
      <div className="flex justify-end"><Button variant="outline" onClick={()=>{refreshAll();void cache.invalidateQueries({queryKey:["member-account",owner,selected.ID]})}}><RefreshCw/>刷新进度</Button></div>
     </div>}
-   </Panel>
+   </Panel>}
  </Card>
 }

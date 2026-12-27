@@ -357,7 +357,7 @@ export function Session({ children }: { children: (u: User) => ReactNode }) {
   if (!q.data.Permissions.length)
     return (
       <main className="mx-auto max-w-6xl p-4 sm:p-6">
-        {migrationNotice}<Card className="p-6">
+        {migrationNotice}<Card className="min-w-0 gap-4 p-4 sm:p-6">
           <header className="flex flex-wrap items-start justify-between gap-4">
             <h1 className="flex items-center gap-2 text-xl font-bold"><BrandMark />TokenShop · 会员中心</h1>
             <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2 text-sm">

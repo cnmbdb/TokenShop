@@ -1,5 +1,5 @@
 import {OpenAIOptions,defaults} from "./openai-settings";
-import {Sales,SubmissionProgress} from "./sales";
+import {Sales,SubmissionProgress,ConnectionStatus} from "./sales";
 import {buildSaleChoice, type SaleMode, type SaleChoice} from "./sale-form";
 import {ModelRules} from "./model-rules";
 import { useState, useEffect, useRef } from "react";
@@ -34,6 +34,7 @@ import {
   Tabs,
   TabsList,
   TabsTrigger,
+  TabsContent,
   Badge,
   Button,
   Card,
@@ -381,6 +382,7 @@ export function AddSource({ owner,onChanged, providers, routes={},ollamaModels=[
 }
 export function SupplierCenter({ id, name }: { id: number; name: string }) {
   const [notice, setNotice] = useState("");
+  const [section,setSection]=useState("overview");
   const cache=useQueryClient();
   const q = useQuery({
     queryKey: ["center", id],
@@ -391,6 +393,7 @@ export function SupplierCenter({ id, name }: { id: number; name: string }) {
   function refreshCenter(){
     void q.refetch();
     void cache.invalidateQueries({queryKey:["sales",id]});
+    void cache.invalidateQueries({queryKey:["sale-connections"]});
   }
   const change = useMutation({
     mutationFn: ({ action, body }: { action: string; body: unknown }) =>
@@ -405,6 +408,7 @@ export function SupplierCenter({ id, name }: { id: number; name: string }) {
     const p = new URLSearchParams(location.search);
     if (!p.has("state") || (!p.has("code") && !p.has("error"))) return;
     history.replaceState(null, "", location.pathname);
+    setSection("compute");
     if (p.has("error")) setNotice("未完成授权，可取消等待中的申请。");
     else
       change.mutate({
@@ -417,7 +421,7 @@ export function SupplierCenter({ id, name }: { id: number; name: string }) {
     return <Notice title="无法加载供应商中心" error retry={() => q.refetch()}>{q.error.message}</Notice>;
   const data = q.data;
   return (
-    <div className="grid min-w-0 gap-6">
+    <div className="grid min-w-0 gap-5">
       <Separator />
       <header className="flex items-center justify-between gap-3">
         <div>
@@ -436,8 +440,32 @@ export function SupplierCenter({ id, name }: { id: number; name: string }) {
           刷新
         </Button>
       </header>
-      <Earnings data={data} />
-      <Sales owner={id} platforms={platformOptions} onAccountChanged={refreshCenter} addAccount={<AddSource owner={id} onChanged={refreshCenter} ollamaModels={data.OllamaModels} routes={data.Routes} providers={data.Providers ?? { openai: data.Enabled }} />}/>
+      {(notice || change.error || change.isPending) && (
+        <Notice title={change.isPending ? "正在处理账号操作…" : change.error ? "账号操作未完成" : "授权状态"}
+          error={!!change.error && !change.isPending}>
+          {!change.isPending && (change.error?.message || notice)}
+        </Notice>
+      )}
+      <Tabs value={section} onValueChange={setSection} className="min-w-0 gap-5">
+        <TabsList aria-label="会员中心导航" className="grid h-12! w-full grid-cols-4 justify-start gap-0.5 rounded-xl bg-muted/80 p-1 sm:flex sm:w-fit">
+          {[["overview","收益概览"],["sales","托售账号"],["rules","自动托售"],["compute","算力账号"]].map(([value,label])=>
+            <TabsTrigger key={value} value={value} className="h-10 min-w-0 rounded-lg px-1.5 text-xs font-medium sm:px-5 sm:text-sm data-[state=active]:border-border/80">{label}</TabsTrigger>
+          )}
+        </TabsList>
+        <TabsContent value="overview" className="min-w-0 space-y-6">
+          <Earnings data={data} />
+          <section className="space-y-3">
+            <h3 className="font-semibold">内核连接</h3>
+            <ConnectionStatus />
+          </section>
+        </TabsContent>
+        <TabsContent value="sales" className="min-w-0">
+          <Sales owner={id} platforms={platformOptions} section="list" onAccountChanged={refreshCenter} addAccount={<AddSource owner={id} onChanged={refreshCenter} ollamaModels={data.OllamaModels} routes={data.Routes} providers={data.Providers ?? { openai: data.Enabled }} />} />
+        </TabsContent>
+        <TabsContent value="rules" className="min-w-0">
+          <Sales owner={id} platforms={platformOptions} section="rules" onAccountChanged={refreshCenter} />
+        </TabsContent>
+        <TabsContent value="compute" className="min-w-0">
       <Card className="min-w-0 gap-4">
         <CardHeader className="flex flex-wrap items-center justify-between gap-3">
           <CardTitle>算力账号 · {data.Accounts.length}</CardTitle>
@@ -447,14 +475,8 @@ export function SupplierCenter({ id, name }: { id: number; name: string }) {
             供应商开关与平台准入共同控制
             派单。独立渠道通过健康检查后联动启用，暂停不会撤销授权。
           </CardDescription>
-          {(notice || change.error || change.isPending) && (
-            <Notice title={change.isPending ? "正在处理授权…" : change.error ? "账号操作未完成" : "授权状态"}
-              error={!!change.error && !change.isPending}>
-              {!change.isPending && (change.error?.message || notice)}
-            </Notice>
-          )}
           {data.Accounts.length === 0 ? (
-            <Empty description="在上方托售配置中心添加账号，选择平台并完成授权。">暂无算力账号</Empty>
+            <Empty description="前往托售账号添加账号，选择平台并完成授权。" action={<Button variant="outline" onClick={()=>setSection("sales")}>前往托售账号</Button>}>暂无算力账号</Empty>
           ) : (
             <Table>
               <TableHeader>
@@ -562,6 +584,8 @@ export function SupplierCenter({ id, name }: { id: number; name: string }) {
           )}
         </CardContent>
       </Card>
+        </TabsContent>
+      </Tabs>
     </div>
   );
 }

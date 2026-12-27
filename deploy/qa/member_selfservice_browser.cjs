@@ -6,11 +6,11 @@ if(!/^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(base)) throw Error('Use a loc
 (async()=>{
  const browser=await chromium.launch({executablePath:process.env.CHROME_PATH,headless:true,args:['--no-sandbox','--no-proxy-server']});
  try{
- for(const width of [390,1440]){
+ for(const width of [320,390,1440]){
   const ctx=await browser.newContext({viewport:{width,height:844},isMobile:width<500,hasTouch:width<500});
   const page=await ctx.newPage();
   let settings={Concurrency:10,Priority:1,Remark:'QA',AutoPauseOnExpiry:true,ExpiresAt:''},account={ID:42,Name:'qa-member',Provider:'openai',Models:'gpt-test',Ratio:1,Applied:0,Enabled:false,Channel:0,Stage:'ready',ResourceStatus:'paused',AccountBound:true,GroupReady:false,IdentityReady:false,KeyReady:false,Phase:'idle',Issue:'',Health:'待检查',Approved:false,Active:false,Listed:false};
-  let updates=0,sales=0,created=0,createdAccount;
+  let updates=0,sales=0,created=0,createdAccount,rules=0,computeUpdates=0;
   await page.route('**/api/**',async route=>{
    const path=new URL(route.request().url()).pathname.replace('/api/','');
    let body=route.request().postDataJSON();
@@ -27,11 +27,44 @@ if(!/^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(base)) throw Error('Use a loc
    }
    if(path==='center/account-settings'){assert.equal(body.ID,42);return route.fulfill({json:settings})}
    if(path==='center/update-settings'){assert.equal(body.ID,42);assert.equal(body.Settings.Concurrency,6);settings={...settings,...body.Settings};updates++;return route.fulfill({json:settings})}
+   if(path==='sales' && body.ID===0){assert.equal(body.Provider,'openai');assert.equal(body.Models,'gpt-rule');assert.equal(body.Enabled,true);rules++;return route.fulfill({status:204})}
+   if(path==='center/enable'){assert.equal(body.ID,42);computeUpdates++;return route.fulfill({status:204})}
    if(path==='sales'){assert.equal(body.ID,42);assert.equal(body.Enabled,true);assert.equal(body.Models,'gpt-test');assert.equal(body.Ratio,1);sales++;account={...account,Enabled:true,Phase:'queued'};return route.fulfill({status:204})}
    return route.fulfill({status:404,body:'unexpected mock endpoint'});
   });
   await page.goto(base);
+  const nav=page.getByRole('tablist',{name:'会员中心导航'});
+  await nav.waitFor({timeout:15000});
+  const tabs=nav.getByRole('tab');
+  assert.equal(await tabs.count(),4);
+  assert.equal(await tabs.first().getAttribute('aria-selected'),'true');
+  await page.getByText('今日收益',{exact:true}).waitFor();
+  await page.getByText('Sub2API 内核连接',{exact:true}).waitFor();
+  assert.equal(await page.getByRole('button',{name:'添加托售账号'}).count(),0);
+  assert.equal(await page.getByRole('table').count(),0);
+  const layout=await nav.evaluate(el=>{const rail=el.getBoundingClientRect();const active=el.querySelector('[aria-selected="true"]').getBoundingClientRect();return {width:el.clientWidth,scroll:el.scrollWidth,body:document.documentElement.scrollWidth,viewport:innerWidth,contained:active.top>=rail.top&&active.bottom<=rail.bottom}});
+  assert(layout.scroll<=layout.width+1&&layout.body<=layout.viewport+1&&layout.contained,JSON.stringify(layout));
+  if(process.env.QA_SCREENSHOT)await page.screenshot({path:process.env.QA_SCREENSHOT+'-'+width+'-overview.png'});
+  await nav.getByRole('tab',{name:'自动托售'}).click();
+  await page.getByRole('button',{name:'保存平台规则'}).waitFor();
+  assert.equal(await page.getByText('今日收益',{exact:true}).count(),0);
+  assert.equal(await page.getByRole('button',{name:'添加托售账号'}).count(),0);
+  await page.getByRole('switch',{name:'新增账号自动托售'}).click();
+  await page.getByLabel('托售模型').fill('gpt-rule');
+  await page.getByRole('button',{name:'保存平台规则'}).click();
+  await page.getByText('已保存',{exact:true}).waitFor();
+  assert.equal(rules,1);
+  await nav.getByRole('tab',{name:'算力账号'}).click();
+  await page.getByRole('table').waitFor();
+  assert.equal(await page.getByRole('button',{name:'保存平台规则'}).count(),0);
+  await page.getByRole('switch',{name:'qa-member'}).click();
+  await page.waitForFunction(()=>!document.querySelector('[aria-label="qa-member"]')?.disabled);
+  assert.equal(computeUpdates,1);
+  await nav.getByRole('tab',{name:'托售账号'}).click();
   await page.getByRole('button',{name:'添加托售账号'}).waitFor({timeout:15000});
+  assert.equal(await page.getByRole('table').count(),0);
+  assert.equal(await page.getByText('今日收益',{exact:true}).count(),0);
+  if(process.env.QA_SCREENSHOT)await page.screenshot({path:process.env.QA_SCREENSHOT+'-'+width+'-sales.png'});
   await page.getByRole('button',{name:'添加托售账号'}).click();
   await page.getByRole('dialog',{name:'添加托售账号 · 双内核配置'}).waitFor();
   assert(await page.getByText('New API 内核 · 托售配置',{exact:true}).isVisible());
