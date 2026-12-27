@@ -176,7 +176,6 @@ function FederatedAuth({config}:{config:FederationConfig}){
   {emergency?<><form className="grid gap-5" onSubmit={e=>{const v=field(e);v.Password=v.Current;delete v.Current;login.mutate(v);}}><Email/><Password current/>{errorText(login.error)}<Button disabled={login.isPending}>管理员登录</Button></form><a className="text-center text-sm text-primary" href="/">返回统一登录</a></>:<>
    <p className="text-sm text-muted-foreground">注册、登录、密码与安全验证均由 New API 管理。使用同一浏览器的已登录账号可以直接进入 TokenShop。</p>
    {!config.Ready?<Notice error title="统一登录暂不可用">请联系管理员检查授权网关配置。</Notice>:<><Button onClick={()=>{localStorage.removeItem("ts:sso-signed-out");location.assign("/api/federated/start")}}><ExternalLink/>使用 New API 登录</Button><Button variant="outline" onClick={()=>{localStorage.removeItem("ts:sso-signed-out");location.assign("/api/federated/start?action=register")}}>注册 New API 账号</Button><a className="text-center text-sm text-primary" href="/api/federated/start">前往 New API 找回密码</a></>}
-   {config.AdminFallback&&<a className="text-center text-xs text-muted-foreground" href="/?admin=1">管理员应急入口</a>}
   </>}
  </Card></main>
 }
