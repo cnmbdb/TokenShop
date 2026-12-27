@@ -63,3 +63,7 @@ docker compose -f deploy/compose.yaml -f compose.auth-gateway.yaml up --build
 ## 回退
 
 保留原 New API 官方容器和内部域名。出现登录异常时取消 TokenShop `AUTH_MODE=newapi` 并重新部署原身份入口；可暂时恢复 New API 原公网路由。不要删除数据库、既有用户或托售记录。若采用新的域名，检查第三方 OAuth 回调与域名配置；不得未经确认移动生产域名。
+
+### 自定义域名迁移兼容
+
+切换同一套实例的两个公网 origin 时，保留此前配置的 `AUTH_GATEWAY_IDENTITY_ORIGIN`，同步修改 `AUTH_GATEWAY_ORIGIN`、`AUTH_GATEWAY_CALLBACK`、`APP_ORIGIN` 及 `NEW_API_SCRIPT_ORIGIN`。可在认证网关设置 `AUTH_GATEWAY_LEGACY_ORIGIN` 为原 HTTPS 公网地址，旧地址只代理原生 New API 请求，浏览器文档重定向至新地址，不接受旧地址的统一授权请求。在 TokenShop 设置 `APP_LEGACY_ORIGIN` 为旧 HTTPS 公网地址，使旧网页链接与静态资源通过 GET/HEAD 跳转到新的 TokenShop，旧登录 POST 与旧授权回调拒绝并要求重新登录。两个别名必须是确切 HTTPS origin，不使用通配符；所有账号仍使用原身份命名空间。
