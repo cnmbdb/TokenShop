@@ -134,7 +134,15 @@ func TestLocalSale(t *testing.T) {
 			if v.Issue != "" || time.Now().After(deadline) {
 				t.Fatal("worker sync failed", v)
 			}
-			time.Sleep(200 * time.Millisecond)
+			// The normal process runs a monitor continuously. In this isolated
+			// test it is not running; allow the actual upstream channel cache
+			// to settle and exercise the same reconciliation path.
+			if listed && v.Phase == "synced" && v.Channel > 0 {
+				_ = a.checkNode(id)
+				time.Sleep(time.Second)
+			} else {
+				time.Sleep(200 * time.Millisecond)
+			}
 		}
 	}
 	checkBuyer := func(expected float64) {
@@ -186,6 +194,33 @@ func TestLocalSale(t *testing.T) {
 		}
 	}
 	checkBuyer(1.25)
+	if os.Getenv("TS_STEP_QA") == "1" {
+		for _, step := range []string{"group", "identity", "key", "channel", "price"} {
+			path := fmt.Sprintf("sales/%d/%s", id, step)
+			var v saleStepView
+			if json.Unmarshal(call(path, "").Body.Bytes(), &v) != nil || v.State != "verified" {
+				t.Fatalf("native step %s not verified: %+v", step, v)
+			}
+		}
+		call(fmt.Sprintf("sales/%d/group", id), `{"Description":"local native group QA"}`)
+		call(fmt.Sprintf("sales/%d/identity", id), `{"Description":"local service QA","Concurrency":1}`)
+		for _, step := range []string{"group", "identity"} {
+			var v saleStepView
+			if json.Unmarshal(call(fmt.Sprintf("sales/%d/%s", id, step), "").Body.Bytes(), &v) != nil || v.Description == nil || !strings.Contains(*v.Description, "QA") {
+				t.Fatal("native save readback", step)
+			}
+		}
+		call("sales", fmt.Sprintf(`{"ID":%d,"Provider":"openai","Models":"gpt-4o,gpt-test","Ratio":1.25,"Enabled":true}`, id))
+		awaitSync(true)
+		var channelView saleStepView
+		json.Unmarshal(call(fmt.Sprintf("sales/%d/channel", id), "").Body.Bytes(), &channelView)
+		if channelView.State != "verified" || !strings.Contains(fmt.Sprint(channelView.Fields), "gpt-4o,gpt-test") {
+			t.Fatal("native model list not updated", channelView)
+		}
+		call("sales", fmt.Sprintf(`{"ID":%d,"Provider":"openai","Models":"gpt-4o","Ratio":1.25,"Enabled":true}`, id))
+		awaitSync(true)
+		t.Log("native group/service fields saved, key read without secret, mapped channel model patch verified")
+	}
 	if os.Getenv("TS_RELAY_QA") == "1" {
 		var upstream int64
 		if err := db.QueryRow("SELECT upstream_id FROM supplier_resources WHERE id=$1", id).Scan(&upstream); err != nil {

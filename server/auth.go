@@ -411,6 +411,8 @@ func (a *app) handler() http.Handler {
 	m.HandleFunc("GET /api/sale-connections", a.guard("", saleConnections))
 	m.HandleFunc("GET /api/sales", a.guard("", a.sales))
 	m.HandleFunc("POST /api/sales", a.guard("", a.sales))
+	m.HandleFunc("GET /api/sales/{id}/{step}", a.guard("", a.saleStep))
+	m.HandleFunc("POST /api/sales/{id}/{step}", a.guard("", a.saleStep))
 	m.HandleFunc("GET /api/center", a.guard("", a.center))
 	m.HandleFunc("POST /api/center/{action}", a.guard("", a.resources))
 	m.HandleFunc("GET /api/supplier", a.guard("", supplierList))
