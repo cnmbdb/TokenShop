@@ -2,6 +2,7 @@ import {useState,type Dispatch,type SetStateAction} from "react";
 import {useMutation,useQuery,useQueryClient} from "@tanstack/react-query";
 import {api} from "./identity";
 import type {Listing} from "./sales";
+import {modelMappingPatch,toggleDiscoveredModel,addDiscoveredModels} from "./sub2-models";
 import {Panel, Button, Label, Input, Textarea, Switch, Notice, LoadingRows} from "./components/ui";
 import {RefreshCw, Plus, X, Server} from "lucide-react";
 
@@ -19,7 +20,7 @@ function ModelEditor({value,change,id}:{value:Record<string,string>;change:Dispa
  const [catalog,setCatalog]=useState<string[]>([]);
  const [expanded,setExpanded]=useState(false);
  const sync=useMutation({mutationFn:(live:boolean)=>api<string[]>(live?"center/account-sync-models":"center/account-models",{ID:id}),
-  onSuccess:models=>{setCatalog(models);change(previous=>{const next={...previous};for(const m of models){if(Object.keys(next).length>=150)break;if(!Object.hasOwn(next,m))Object.defineProperty(next,m,{value:m,enumerable:true,configurable:true,writable:true})}return next});setExpanded(true)}});
+  onSuccess:models=>{setCatalog(models);setExpanded(true)}});
  const list=Object.entries(value);
  const add=()=>{const f=from.trim(),t=mapping?to.trim():f;if(!f||!t||(!Object.hasOwn(value,f)&&list.length>=150))return;change({...value,[f]:t});setFrom("");setTo("")};
  const remove=(name:string)=>{const next={...value};delete next[name];change(next)};
@@ -29,7 +30,7 @@ function ModelEditor({value,change,id}:{value:Record<string,string>;change:Dispa
   <div className="rounded-lg border p-3">
    {list.length>0&&<div className="grid max-h-48 gap-2 overflow-auto sm:grid-cols-2">{list.map(([a,b])=><div className="flex min-w-0 items-center justify-between gap-2 rounded bg-muted px-2 py-1 text-xs" key={a}><span className="break-all">{a}{a!==b?" → "+b:""}</span><Button type="button" variant="ghost" size="icon-sm" aria-label={"移除 "+a} onClick={()=>remove(a)}><X size={14}/></Button></div>)}</div>}
    <Button type="button" variant="ghost" className="mt-1 w-full justify-between" aria-expanded={expanded} onClick={()=>setExpanded(!expanded)}>{list.length} 个模型 <span className="text-xs">{expanded?"收起":"展开"}</span></Button>
-   {expanded&&<div className="grid gap-2 border-t pt-2"><Input placeholder="搜索已同步的模型" value={search} onChange={e=>setSearch(e.target.value)}/><div className="max-h-48 overflow-auto">{catalog.filter(m=>m.includes(search)).map(m=><label className="flex items-center gap-2 p-1 text-sm" key={m}><input type="checkbox" checked={Object.hasOwn(value,m)} onChange={e=>e.target.checked?change({...value,[m]:m}):remove(m)}/>{m}</label>)}{!catalog.length&&<p className="text-xs text-muted-foreground">先同步支持的模型，或在下方添加自定义名称。</p>}</div></div>}
+   {expanded&&<div className="grid gap-2 border-t pt-2"><Input placeholder="搜索已同步的模型" value={search} onChange={e=>setSearch(e.target.value)}/><div className="max-h-48 overflow-auto">{catalog.filter(m=>m.includes(search)).map(m=><label className="flex items-center gap-2 p-1 text-sm" key={m}><input type="checkbox" checked={Object.hasOwn(value,m)} disabled={!Object.hasOwn(value,m)&&list.length>=150} onChange={e=>{const checked=e.target.checked;change(previous=>toggleDiscoveredModel(previous,m,checked))}}/>{m}</label>)}{!catalog.length&&<p className="text-xs text-muted-foreground">先同步支持的模型，或在下方添加自定义名称。</p>}</div>{catalog.length>0&&<div className="flex flex-wrap items-center justify-between gap-2"><p className="text-xs text-muted-foreground">同步仅更新可选模型。勾选后才修改白名单或映射，最多 150 项。</p><Button type="button" size="sm" variant="outline" disabled={list.length>=150||catalog.every(m=>Object.hasOwn(value,m))} onClick={()=>change(previous=>addDiscoveredModels(previous,catalog))}>添加全部同步模型</Button></div>}</div>}
   </div>
   <div className="flex flex-wrap gap-2">
    <Button type="button" variant="outline" disabled={sync.isPending} title="读取 Sub2API 为当前账号返回的支持模型；可能受现有模型限制影响" onClick={()=>sync.mutate(false)}><RefreshCw size={14}/>同步最新支持模型</Button>
@@ -54,7 +55,7 @@ function Form({settings,value,close,refresh}:{settings:Settings;value:Listing;cl
  const [models,setModels]=useState(settings.ModelMapping||{});
  const [concurrency,setConcurrency]=useState(String(settings.Concurrency)),[priority,setPriority]=useState(String(settings.Priority)),[load,setLoad]=useState(settings.LoadFactor==null?"":String(settings.LoadFactor));
  const [pause,setPause]=useState(settings.AutoPauseOnExpiry),[expiry,setExpiry]=useState(localDate(settings.ExpiresAt)),[warm,setWarm]=useState(settings.InterceptWarmup);
- const save=useMutation({mutationFn:()=>api<Settings>("center/update-settings",{ID:value.ID,Settings:{Name:name,Concurrency:Number(concurrency),Priority:Number(priority),LoadFactor:load?Number(load):null,ClearLoadFactor:!load&&settings.LoadFactor!=null,Remark:remark,AutoPauseOnExpiry:pause,ExpiresAt:expiry&&expiry!==localDate(settings.ExpiresAt)?new Date(expiry).toISOString():"",ClearExpiry:!expiry&&!!settings.ExpiresAt,ModelMapping:Object.keys(models).length===Object.keys(settings.ModelMapping||{}).length&&Object.entries(models).every(([k,v])=>settings.ModelMapping?.[k]===v)?undefined:models,InterceptWarmup:warm===settings.InterceptWarmup?undefined:warm}}),onSuccess:()=>{refresh();close()}});
+ const save=useMutation({mutationFn:()=>api<Settings>("center/update-settings",{ID:value.ID,Settings:{Name:name,Concurrency:Number(concurrency),Priority:Number(priority),LoadFactor:load?Number(load):null,ClearLoadFactor:!load&&settings.LoadFactor!=null,Remark:remark,AutoPauseOnExpiry:pause,ExpiresAt:expiry&&expiry!==localDate(settings.ExpiresAt)?new Date(expiry).toISOString():"",ClearExpiry:!expiry&&!!settings.ExpiresAt,ModelMapping:modelMappingPatch(settings.ModelMapping,models),InterceptWarmup:warm===settings.InterceptWarmup?undefined:warm}}),onSuccess:()=>{refresh();close()}});
  const toggle=useMutation({mutationFn:()=>api("center/"+(value.Active?"pause":"enable"),{ID:value.ID}),onSuccess:refresh});
  return <form className="grid gap-5" onSubmit={e=>{e.preventDefault();if(!save.isPending&&!toggle.isPending)save.mutate()}}>
   <div className="flex items-center gap-3 rounded-lg border bg-muted/30 p-3"><Server className="shrink-0 text-primary"/><div className="min-w-0"><strong className="text-sm">Sub2API · 映射账号 #{settings.UpstreamID}</strong><p className="break-all text-xs text-muted-foreground">{settings.MappedName||settings.Name} · {settings.Platform} / {settings.Type||"已绑定"}</p></div></div>
