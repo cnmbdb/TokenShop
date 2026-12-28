@@ -634,6 +634,16 @@ func testIdentity(t *testing.T, live bool) {
 		if err := scoped.QueryRow(`INSERT INTO supplier_resources(owner_id,name,group_id,status,stage) VALUES(1,'private-sale',0,'paused','ready') RETURNING id`).Scan(&rid); err != nil {
 			t.Fatal(err)
 		}
+		// Step routes are scoped to the authenticated resource owner, not supplied
+		// upstream IDs. No other member can read or mutate this binding.
+		stepPath := fmt.Sprintf("sales/%d/group", rid)
+		call(nil, stepPath, "", 401)
+		call(memberCookie, stepPath, "", 404)
+		call(memberCookie, stepPath, `{"Description":"unauthorized"}`, 404)
+		call(admin, stepPath, "", 200)
+		call(admin, stepPath, `{"Description":"unbound"}`, 409)
+		call(admin, fmt.Sprintf("sales/%d/health", rid), "{}", 409)
+		call(admin, fmt.Sprintf("sales/%d/identity", rid), `{"Balance":100000}`, 400)
 		call(admin, "sales", `{"Provider":"openai","Models":"owner-model","Ratio":1.25,"Enabled":true}`, 204)
 		call(memberCookie, "sales", `{"Provider":"openai","Models":"member-model","Ratio":0.85,"Enabled":true}`, 204)
 		for _, choice := range []struct {

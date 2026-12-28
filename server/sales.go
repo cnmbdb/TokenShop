@@ -120,19 +120,14 @@ func (a *app) sales(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u User) 
 		}
 		_, err = tx.Exec(`INSERT INTO sale_defaults(owner_id,provider,enabled,models,ratio) VALUES($1,$2,$3,$4,$5) ON CONFLICT(owner_id,provider) DO UPDATE SET enabled=excluded.enabled,models=excluded.models,ratio=excluded.ratio`, u.ID, v.Provider, v.Enabled, models, v.Ratio)
 	} else {
-		var old string
 		var existing, hadListing bool
 		if _, err = tx.ExecContext(r.Context(), "SELECT pg_advisory_xact_lock(-$1::bigint)", v.ID); err != nil {
 			internal(w, err)
 			return
 		}
-		err = tx.QueryRow(`SELECT coalesce(s.models,array_to_string(r.models,','),''),r.channel_id IS NOT NULL,s.resource_id IS NOT NULL FROM supplier_resources r LEFT JOIN sale_listings s ON s.resource_id=r.id WHERE r.owner_id=$1 AND r.id=$2 AND r.stage='ready' AND r.status IN ('active','paused') AND coalesce(s.phase,'idle') NOT IN ('queued','provisioning','review') FOR UPDATE OF r`, u.ID, v.ID).Scan(&old, &existing, &hadListing)
+		err = tx.QueryRow(`SELECT r.channel_id IS NOT NULL,s.resource_id IS NOT NULL FROM supplier_resources r LEFT JOIN sale_listings s ON s.resource_id=r.id WHERE r.owner_id=$1 AND r.id=$2 AND r.stage='ready' AND r.status IN ('active','paused') AND coalesce(s.phase,'idle') NOT IN ('queued','provisioning','review') FOR UPDATE OF r`, u.ID, v.ID).Scan(&existing, &hadListing)
 		if err == sql.ErrNoRows {
 			fail(w, 409, "账号尚未就绪或无权修改")
-			return
-		}
-		if existing && old != "" && models != old {
-			fail(w, 409, "渠道已绑定，请保留原模型列表")
 			return
 		}
 		if err == nil {
@@ -296,8 +291,13 @@ func (a *app) syncSale(id int64) {
 		return
 	}
 	if strings.Join(node.Models, ",") != v.Models {
-		finish("error", "模型与已创建渠道不一致，请恢复原模型")
-		return
+		// Only update the mapped channel's model list via the native patch API.
+		// The channel has already been disabled and hidden from buyers. No
+		// credentials, group, upstream URL, status or pricing are editable here.
+		if !patchSaleModels(ctx, &node, v.Models) {
+			finish("error", "New API 模型同步失败，渠道保持下架，请刷新核对后重试")
+			return
+		}
 	}
 	if e = setSalePrice(ctx, tx, owner, id, v.Ratio); e != nil {
 		finish("error", e.Error())
@@ -317,6 +317,19 @@ func (a *app) syncSale(id int64) {
 		_ = a.checkNode(id)
 	}
 }
+
+// The worker calls this only after hiding the buyer group and disabling the
+// channel. The native patch never includes the key, status or routing fields.
+func patchSaleModels(ctx context.Context, n *node, models string) bool {
+	if n.Status != 2 && n.Status != 3 {
+		return false
+	}
+	if e := newAPIRequest(ctx, http.MethodPut, "channel/", map[string]any{"id": n.Channel, "models": models}, nil); e != nil {
+		return false
+	}
+	return n.channel(ctx, fmt.Sprintf("/api/channel/%d", n.Channel)) && strings.Join(n.Models, ",") == models && (n.Status == 2 || n.Status == 3)
+}
+
 func (a *app) bindSale(ctx context.Context, id, owner, account int64, p, models string) error {
 	name := fmt.Sprintf("tokenshop-%d-%d", owner, id)
 	g, e := oauthCall(ctx, "groups", map[string]any{"name": name, "platform": p, "is_exclusive": true, "subscription_type": "standard", "rate_multiplier": 1})
