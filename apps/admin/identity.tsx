@@ -171,11 +171,10 @@ function FederatedAuth({config}:{config:FederationConfig}){
  useEffect(()=>{if(config.Ready&&!emergency&&!error&&!localStorage.getItem("ts:sso-signed-out"))location.replace("/api/federated/start");},[config.Ready,emergency,error]);
  return <main className="grid min-h-dvh place-items-center p-5"><Card className="w-full max-w-sm p-7">
   <div className="flex items-center gap-2 text-lg font-bold"><BrandMark/>TokenShop</div>
-  <h1 className="text-2xl font-semibold">{emergency?"管理员应急登录":"New API 统一登录"}</h1>
-  {error&&<Notice error title="授权未完成">{error}</Notice>}
-  {emergency?<><form className="grid gap-5" onSubmit={e=>{const v=field(e);v.Password=v.Current;delete v.Current;login.mutate(v);}}><Email/><Password current/>{errorText(login.error)}<Button disabled={login.isPending}>管理员登录</Button></form><a className="text-center text-sm text-primary" href="/">返回统一登录</a></>:<>
-   <p className="text-sm text-muted-foreground">注册、登录、密码与安全验证均由 New API 管理。使用同一浏览器的已登录账号可以直接进入 TokenShop。</p>
-   {!config.Ready?<Notice error title="统一登录暂不可用">请联系管理员检查授权网关配置。</Notice>:<><Button onClick={()=>{localStorage.removeItem("ts:sso-signed-out");location.assign("/api/federated/start")}}><ExternalLink/>使用 New API 登录</Button><Button variant="outline" onClick={()=>{localStorage.removeItem("ts:sso-signed-out");location.assign("/api/federated/start?action=register")}}>注册 New API 账号</Button><a className="text-center text-sm text-primary" href="/api/federated/start">前往 New API 找回密码</a></>}
+  <h1 className="text-2xl font-semibold">{emergency?"管理员应急登录":"登录账号"}</h1>
+  {error&&<Notice error title="登录未完成">{error.replace(/New API\s*/gi, "")}</Notice>}
+  {emergency?<><form className="grid gap-5" onSubmit={e=>{const v=field(e);v.Password=v.Current;delete v.Current;login.mutate(v);}}><Email/><Password current/>{errorText(login.error)}<Button disabled={login.isPending}>管理员登录</Button></form><a className="text-center text-sm text-primary" href="/">返回登录</a></>:<>
+   {!config.Ready?<Notice error title="暂时无法登录">请稍后重试或联系管理员。</Notice>:<div className="grid gap-3"><Button onClick={()=>{localStorage.removeItem("ts:sso-signed-out");location.assign("/api/federated/start")}}>登录</Button><Button variant="outline" onClick={()=>{localStorage.removeItem("ts:sso-signed-out");location.assign("/api/federated/start?action=register")}}>注册账号</Button><a className="py-1 text-center text-sm text-primary" href="/api/federated/start">忘记密码？</a></div>}
   </>}
  </Card></main>
 }
@@ -216,10 +215,10 @@ function LegacyAuth() {
    <Password current={mode==="login"} label={reset?"设置新密码":"密码"}/>
    {errorText(login.error)}
    {register&&mail.data?.RequireRegistration&&!mail.data.Enabled&&<Notice error title="邮件验证暂时不可用">请联系管理员。</Notice>}
-   <Button disabled={login.isPending||autoPending||external.isPending||(register&&(mail.isPending||Boolean(mail.data?.RequireRegistration&&!mail.data.Enabled)))}>{autoPending?"正在检查 New API 会话…":reset?"重置密码":register?"注册":"登录"}</Button>
+   <Button disabled={login.isPending||autoPending||external.isPending||(register&&(mail.isPending||Boolean(mail.data?.RequireRegistration&&!mail.data.Enabled)))}>{autoPending?"正在检查登录状态…":reset?"重置密码":register?"注册":"登录"}</Button>
   </form>
   {mode==="login"&&mail.data?.Enabled&&<Button variant="link" type="button" onClick={()=>switchMode("reset")}>忘记密码？</Button>}
-  {config.data?.SharedBrowser&&mode==="login"&&<Button variant="outline" type="button" disabled={external.isPending||login.isPending||autoPending} onClick={()=>external.mutate()}><Link2/>{external.isPending?"正在验证 New API 会话…":"使用已登录的 New API 账号"}</Button>}
+  {config.data?.SharedBrowser&&mode==="login"&&<Button variant="outline" type="button" disabled={external.isPending||login.isPending||autoPending} onClick={()=>external.mutate()}><Link2/>{external.isPending?"正在验证登录状态…":"使用已登录账号"}</Button>}
   {errorText(external.error)}
   <Button variant="link" disabled={login.isPending} onClick={()=>switchMode(mode==="login"?"register":"login")}>{mode==="login"?"注册普通会员":"返回登录"}</Button>
  </Card></main>;
