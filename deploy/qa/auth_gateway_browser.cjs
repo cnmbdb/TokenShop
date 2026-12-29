@@ -22,7 +22,7 @@ async function memberPage(p){await p.getByRole('heading',{name:'TokenShop · 会
  console.log('PASS native New API password login -> automatic cross-origin member callback');
  await ctx.clearCookies({name:'ts_session'});await page.goto(shop);await memberPage(page);assert.equal((await me(ctx)).ID,first.ID);
  console.log('PASS existing New API browser session -> same TokenShop identity without credentials');
- await page.getByRole('button',{name:'退出登录',exact:true}).click();await page.getByRole('heading',{name:'New API 统一登录'}).waitFor();assert.equal(await page.locator('input[type=password]').count(),0);
+ await page.getByRole('button',{name:'退出登录',exact:true}).click();await page.getByRole('heading',{name:'登录账号'}).waitFor();assert.equal(await page.locator('input[type=password]').count(),0);assert.equal(await page.getByText('New API').count(),0);await page.getByRole('button',{name:'登录',exact:true}).waitFor();await page.getByRole('button',{name:'注册账号',exact:true}).waitFor();await page.getByRole('link',{name:'忘记密码？',exact:true}).waitFor();
  console.log('PASS logout and no local normal-member password input');await ctx.close();
  if(process.env.QA_ROLE_ONLY!=="1"){
  const reg=await browser.newContext(),rp=await reg.newPage();const newUser='qa-reg-'+Date.now().toString(36),password='Qa-registration-2026';
