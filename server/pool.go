@@ -17,6 +17,7 @@ import (
 type node struct {
 	ID, Owner, Account, Group, Channel        int64
 	Name, Provider, Health                    string
+	OwnerName, OwnerUsername                  string
 	Status                                    int
 	Approved, Active, Enabled, Eligible, Busy bool
 	Checked                                   *time.Time
@@ -25,11 +26,19 @@ type node struct {
 
 const poolFields = `SELECT id,owner_id,upstream_id,group_id,channel_id,name,provider,health,channel_status,approved,status='active',pool_enabled,eligible,busy,checked_at,models FROM pool `
 
-func (v *node) scan(r interface{ Scan(...any) error }) error {
-	return r.Scan(&v.ID, &v.Owner, &v.Account, &v.Group, &v.Channel, &v.Name, &v.Provider, &v.Health, &v.Status, &v.Approved, &v.Active, &v.Enabled, &v.Eligible, &v.Busy, &v.Checked, &v.Models)
+func (v *node) scan(r interface{ Scan(...any) error }, extra ...any) error {
+	return r.Scan(append([]any{&v.ID, &v.Owner, &v.Account, &v.Group, &v.Channel, &v.Name, &v.Provider, &v.Health, &v.Status, &v.Approved, &v.Active, &v.Enabled, &v.Eligible, &v.Busy, &v.Checked, &v.Models}, extra...)...)
 }
 func listPool(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u User) {
-	rows, e := tx.Query(poolFields + " ORDER BY id DESC")
+	// Only the authorized admin list needs display identity. The pool view
+	// and monitor continue to use immutable local IDs for all operations.
+	rows, e := tx.Query(`SELECT p.*,COALESCE(NULLIF(btrim(s.name),''),NULLIF(btrim(d.username),''),'未设置名称'),
+ COALESCE(btrim(d.username),'')
+ FROM (`+poolFields+`) p
+ JOIN suppliers s ON s.user_id=p.owner_id
+ LEFT JOIN newapi_links l ON l.user_id=p.owner_id AND l.issuer=$1
+ LEFT JOIN newapi_directory d ON d.id=l.newapi_id
+ ORDER BY p.id DESC`, directoryIssuer())
 	if e != nil {
 		internal(w, e)
 		return
@@ -38,7 +47,7 @@ func listPool(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u User) {
 	out := []node{}
 	for rows.Next() {
 		var v node
-		if e = v.scan(rows); e != nil {
+		if e = v.scan(rows, &v.OwnerName, &v.OwnerUsername); e != nil {
 			internal(w, e)
 			return
 		}
