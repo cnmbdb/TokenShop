@@ -61,6 +61,7 @@ type User struct {
 	EmailVerified bool
 	IdentityLabel string `json:",omitempty"`
 	NewAPIID      int64  `json:",omitempty"`
+	UpstreamEmail string `json:",omitempty"`
 }
 
 func (u User) can(p string) bool {

@@ -44,7 +44,7 @@ func listUsers(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u User) {
 	}
 	rows.Close()
 	if federatedMode() {
-		links, err := tx.Query("SELECT user_id,newapi_id FROM newapi_links WHERE issuer=$1", federationIssuer())
+		links, err := tx.Query("SELECT l.user_id,l.newapi_id,COALESCE(d.username,''),COALESCE(d.email,'') FROM newapi_links l LEFT JOIN newapi_directory d ON d.id=l.newapi_id WHERE l.issuer=$1", federationIssuer())
 		if err != nil {
 			internal(w, err)
 			return
@@ -56,12 +56,15 @@ func listUsers(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u User) {
 		}
 		for links.Next() {
 			var local, upstream int64
-			if err = links.Scan(&local, &upstream); err != nil {
+			var username, email string
+			if err = links.Scan(&local, &upstream, &username, &email); err != nil {
 				internal(w, err)
 				return
 			}
 			if v := index[local]; v != nil {
 				v.NewAPIID = upstream
+				v.IdentityLabel = username
+				v.UpstreamEmail = email
 			}
 		}
 		if err = links.Err(); err != nil {

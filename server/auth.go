@@ -399,6 +399,8 @@ func (a *app) handler() http.Handler {
 	m.HandleFunc("GET /api/demo/verify", a.guard("verify.read", func(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u User) { preview(w, r) }))
 	m.HandleFunc("GET /api/users", a.guard("users.read", listUsers))
 	m.HandleFunc("POST /api/users", a.guard("users.manage", saveUser))
+	m.HandleFunc("POST /api/users/native-create", a.guard("users.manage", a.createNativeMember))
+	m.HandleFunc("POST /api/users/native-import", a.guard("users.manage", a.importNativeMember))
 	m.HandleFunc("GET /api/pool", a.guard("pool.manage", listPool))
 	m.HandleFunc("POST /api/pool", a.guard("pool.manage", a.poolAction))
 	m.HandleFunc("POST /api/pool/dispatch", a.guard("pool.manage", dispatch))

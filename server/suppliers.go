@@ -91,14 +91,40 @@ func applySupplier(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u User) {
 }
 func reviewSupplier(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u User) {
 	var v struct {
-		ID, Revision   int64
-		Status, Reason string
+		ID, Revision      int64
+		Status, Reason    string
+		Name, Description string
 	}
 	if !decode(w, r, &v) {
 		return
 	}
 	if v.ID == u.ID {
 		fail(w, 403, "不能审核自己的申请")
+		return
+	}
+	// Account management can approve a member who has not yet applied.
+	// Never review one's own account or an inactive/privileged/archived identity.
+	if v.Revision == 0 {
+		if v.Status != "approved" || v.ID <= 0 {
+			fail(w, 400, "仅可直接开通未申请的普通会员")
+			return
+		}
+		v.Name = strings.TrimSpace(v.Name)
+		v.Description = strings.TrimSpace(v.Description)
+		if v.Name == "" || len([]rune(v.Name)) > 48 || v.Description == "" || len([]rune(v.Description)) > 500 || len([]rune(v.Reason)) > 300 {
+			fail(w, 400, "请填写供应商名称、说明及有效审核反馈")
+			return
+		}
+		query := `INSERT INTO suppliers(user_id,name,description,status,reason)
+   SELECT id,$2,$3,'approved',$4 FROM users WHERE id=$1 AND role_id=1 AND enabled`
+		args := []any{v.ID, v.Name, v.Description, strings.TrimSpace(v.Reason)}
+		if federatedMode() {
+			query += ` AND EXISTS(SELECT 1 FROM newapi_links l JOIN newapi_directory d ON d.id=l.newapi_id WHERE l.user_id=users.id AND l.issuer=$5 AND d.seen AND d.status=1 AND d.upstream_role=1)`
+			args = append(args, federationIssuer())
+		}
+		query += " ON CONFLICT DO NOTHING"
+		res, e := tx.Exec(query, args...)
+		supplierChange(w, tx, u, v.ID, res, e)
 		return
 	}
 	v.Reason = strings.TrimSpace(v.Reason)
@@ -108,7 +134,7 @@ func reviewSupplier(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u User) 
 	}
 	query := `UPDATE suppliers SET status=$3,reason=$4,revision=revision+1,updated_at=now()
  WHERE user_id=$1 AND revision=$2 AND ((status='pending' AND $3 IN ('approved','rejected'))
- OR (status='approved' AND $3='suspended') OR (status='suspended' AND $3='approved'))`
+ OR (status='approved' AND $3='suspended') OR (status IN ('suspended','rejected') AND $3='approved'))`
 	args := []any{v.ID, v.Revision, v.Status, v.Reason}
 	if federatedMode() {
 		query += " AND NOT EXISTS(SELECT 1 FROM newapi_links l JOIN newapi_directory d ON d.id=l.newapi_id WHERE l.user_id=suppliers.user_id AND l.issuer=$5 AND NOT d.seen)"
