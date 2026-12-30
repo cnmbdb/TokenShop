@@ -167,7 +167,7 @@ Sub2API 0.2.30 可在未设置 SUB2API_ADMIN_API_KEY 时通过 SUB2API_ADMIN_JWT
 
 普通会员通过供应商审核后，在 TokenShop 会员中心的「托售配置中心」即可添加托售账号，选择 Sub2API 授权方式，并直接设置 New API 托售模型与价格倍率。每个账号的两套内核卡片显示真实同步阶段；绑定后可在同一配置面板修改自身账号并发数、负载因子、优先级、备注、过期设置、启停，以及 New API 托售开关和倍率。系统自动分配专属分组、服务账号、密钥及渠道，会员不能修改其归属、内部额度或平台准入权限。平台开启自动 CL 时，首次开启托售且从未创建渠道/托售记录的账号自动进入准入流程，已有托售记录仍尊重管理员原有准入决定。已创建渠道的模型列表锁定以保证定价映射一致；同步中、待人工核对时禁止重复配置。
 
-新建服务用户的初始内部余额由管理员通过 `TS_SERVICE_INITIAL_BALANCE` 设置，默认 0。默认情况下需管理员在 Sub2API 为对应服务用户分配额度后才会上架。非零值会为每个新建服务用户授予内部额度，不会为已有用户补充余额。请根据实际预算限制开通数量，避免重复授信。
+新建专属服务用户的初始内部余额由管理员通过 `TS_SERVICE_INITIAL_BALANCE` 设置，默认 900 USD 内部额度（不是支付或会员钱包充值）。默认 `TS_SERVICE_AUTO_REFILL=true`：仅已审核、启用、健康且价格同步的 TokenShop 专属资源，在其服务用户余额不超过初始值 10% 时，通过 Sub2API 原生余额接口补足到初始值，核实到账后继续上架；不会累加 900 或改变其他用户、密钥、计费及收益记录。设 `TS_SERVICE_AUTO_REFILL=false` 停止自动补额；设初始额度 0 则回到手动维护。请根据真实上游成本设置额度并限制开通数量。
 
 ### 本机托售回归测试
 
@@ -254,3 +254,5 @@ New API v1.0.0-rc.53 的官方 Umami 分析脚本加载器支持外部 JS URL。
 - 验证：`server/newapi_navigation_test.go` 覆盖开关、HTML/SSE、Cookie 隔离、版本冲突、普通用户拒绝和管理员保存。提供 `deploy/qa/newapi_navigation_browser.cjs`，在隔离联调环境中启动官方 New API、TokenShop 和代理后，设置 `QA_SHOP_ORIGIN`、`QA_NEW_ORIGIN`、已初始化的测试 Root 密码 `QA_SHOP_ADMIN_PASSWORD`/`QA_NEW_ROOT_PASSWORD` 与 `PLAYWRIGHT_CORE`、`CHROME_PATH` 运行；使用独立测试账号及数据库。
 
 - [New API 统一身份授权网关（可选 dev 方案）](deploy/auth-gateway.md)
+
+**统一账号删除（账号管理）**：仅与配置的 `NEW_API_USER_ID` 对应的 New API Root 统一登录后可以删除普通用户，令牌须包含 `user:read`、`user:write`。输入完整用户名确认，并使用原生 `admin.user.delete` 验证（密码或两步验证）；仅调用官方软删除接口 `POST /api/user/manage`，不调用永久删除接口。启用密码加密时使用 New API 的公开加密密钥；若仅支持 Passkey，则前往 New API 原生用户管理。删除前检查仍在运营或处理中托售资源，须先下架并完成请求。核实软删除后禁用 TokenShop 会员并注销全部会话、立即从活跃目录移除，历史账目不删除。

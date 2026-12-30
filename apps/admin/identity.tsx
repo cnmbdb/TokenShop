@@ -1,7 +1,7 @@
 import { Suppliers } from "./suppliers";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { useQuery, useQueryClient, useMutation } from "@tanstack/react-query";
-import { UserRound, Plus, LogOut, ExternalLink, RefreshCw, Link2 } from "lucide-react";
+import { UserRound, Plus, LogOut, ExternalLink, RefreshCw, Link2, Trash2 } from "lucide-react";
 import { BrandMark } from "./components/brand-mark";
 import {
   Badge,
@@ -409,6 +409,46 @@ function NativeMemberCreate() {
     </form>
   </Panel>
 }
+function NativeMemberDelete({id,username}:{id:number;username:string}) {
+  const [open,setOpen]=useState(false);
+  const [pending,setPending]=useState(false);
+  const [failure,setFailure]=useState<Error|null>(null);
+  const cache=useQueryClient();
+  const panel={open,onOpenChange:(value:boolean)=>{if(!pending){setFailure(null);setOpen(value);}}};
+  async function submit(e:FormEvent<HTMLFormElement>){
+    const values=field(e);
+    const form=e.currentTarget;
+    setPending(true);setFailure(null);
+    try {
+      await api("users/native-delete",{...values,NewAPIID:id,Username:username,Method:method});
+      setOpen(false);
+      for(const key of ["users","suppliers","audit","newapi-directory"])void cache.invalidateQueries({queryKey:[key]});
+    }catch(error){setFailure(error instanceof Error?error:new Error("删除未确认"));}
+    finally{
+      for(const name of ["Password","Code"]){const input=form.elements.namedItem(name);if(input instanceof HTMLInputElement)input.value="";}
+      setPending(false);
+    }
+  }
+  const federation=useFederation();
+  const [method,setMethod]=useState("");
+  const [confirmName,setConfirmName]=useState("");
+  const methods=useQuery({queryKey:["native-delete-methods"],queryFn:()=>api<{Methods:string[]}>("users/native-delete-methods"),enabled:panel.open,retry:false,staleTime:0});
+  useEffect(()=>{if(!panel.open){setConfirmName("");setMethod("");}else if(methods.data?.Methods.length&&!methods.data.Methods.includes(method)){setMethod(methods.data.Methods[0]);}},[panel.open,methods.data,method]);
+  return <Panel {...panel} title="删除用户" trigger={<Button variant="outline" size="sm" className="text-destructive hover:text-destructive"><Trash2/>删除</Button>}>
+    <form className="grid gap-4" onSubmit={submit}>
+      <Notice error title="确认删除普通会员"><strong className="break-all">{username} · New API #{id}</strong><p>同时归档两个平台的账号并撤销登录会话，保留托售、收益与审计历史。仍有运行或待处理的托售账号时不能删除。</p></Notice>
+      {methods.isPending?<LoadingRows label="正在读取安全验证方式…"/>:methods.isError?<Notice error title="无法读取安全验证方式" retry={()=>methods.refetch()}>{methods.error.message}</Notice>:methods.data?.Methods.length?<>
+        <label className="grid gap-2">输入完整用户名确认<Input name="Confirm" required value={confirmName} onChange={e=>setConfirmName(e.target.value)} autoComplete="off" placeholder={username}/></label>
+        {methods.data.Methods.length>1&&<label className="grid gap-2">验证方式<SelectField label="验证方式" value={method} onValueChange={setMethod} items={methods.data.Methods.map(value=>({value,label:value==="password"?"管理员密码":"两步验证"}))}/></label>}
+        {method==="password"&&<label className="grid gap-2">管理员密码<Input name="Password" type="password" autoComplete="current-password" required maxLength={512}/></label>}
+        {method==="2fa"&&<label className="grid gap-2">管理员两步验证码<Input name="Code" required autoComplete="one-time-code" maxLength={64}/></label>}
+        <p className="text-xs text-muted-foreground">由 New API 原生接口验证管理员身份，不保存验证信息。</p>
+        {errorText(failure)}
+        <Button variant="destructive" disabled={pending||!method||confirmName!==username}>{pending?"正在删除…":"确认删除用户"}</Button>
+      </>:<Notice title="请使用原生安全验证">当前认证方式需在主站完成。{federation.data?.NewAPIOrigin&&<a className="text-primary underline" href={federation.data.NewAPIOrigin+"/users"}>前往用户管理</a>}</Notice>}
+    </form>
+  </Panel>;
+}
 type SupplierReview={ID:number;Revision:number;Name:string;Description:string;Status:"pending"|"approved"|"rejected"|"suspended";Reason:string};
 const reviewNames={pending:"待审核",approved:"已通过",rejected:"已驳回",suspended:"已暂停"};
 function ReviewBadge({review}:{review?:SupplierReview}) {
@@ -613,7 +653,7 @@ function useList<T>(id: string, enabled = true) {
 }
 type DirectoryRow={ID:number;Username:string;Email:string;Status:number;Role:number;LinkedUserID:number|null};
 type DirectorySnapshot={Users:DirectoryRow[];LastSuccess:string|null;LastAttempt:string|null;Error:string};
-function NewAPIDirectory({canSync}:{canSync:boolean}){
+function NewAPIDirectory({canSync,canDelete}:{canSync:boolean;canDelete:boolean}){
  const [term,search]=useState("");const federation=useFederation();const cache=useQueryClient();
  const [linkTarget,setLinkTarget]=useState<number|null>(null);const [localID,setLocalID]=useState("");
  const link=useMutation({mutationFn:()=>api("newapi-directory/link",{NewAPIID:linkTarget,UserID:Number(localID)}),onSuccess:()=>{setLinkTarget(null);setLocalID("");q.refetch();}});
@@ -630,7 +670,7 @@ function NewAPIDirectory({canSync}:{canSync:boolean}){
   {errorText(sync.error)}{errorText(importing.error)}
   {q.isPending?<LoadingRows label="正在读取 New API 用户目录…"/>:q.isError?<Notice title="目录加载失败" error retry={()=>q.refetch()}/>:<>
    <div className="flex flex-wrap items-center justify-between gap-2"><SearchField aria-label="搜索 New API 用户" placeholder="搜索 ID、用户名或邮箱" value={term} onChange={(e)=>search(e.target.value)} onClear={()=>search("")}/><Badge>{rows.length} 条</Badge></div>
-   <Table><TableHeader><TableRow>{["New API ID","用户名","邮箱","角色","状态","TokenShop 关联"].map(h=><TableHead key={h}>{h}</TableHead>)}</TableRow></TableHeader><TableBody>{rows.map(v=><TableRow key={v.ID}><TableCell>#{v.ID}</TableCell><TableCell>{v.Username}</TableCell><TableCell>{v.Email||"未填写"}</TableCell><TableCell><Badge>{v.Role===100?"超级管理员":v.Role===10?"管理员":v.Role===1?"普通会员":"未确认"}</Badge></TableCell><TableCell><Badge tone={v.Status===1?"success":"danger"}>{v.Status===1?"正常":"停用"}</Badge></TableCell><TableCell>{v.LinkedUserID?<Badge tone="success">已关联 #{v.LinkedUserID}</Badge>:<div className="flex flex-wrap items-center gap-2"><Badge>未关联</Badge>{canSync&&federation.data?.Enabled&&v.Status===1&&v.Role===1&&<Button variant="outline" size="sm" disabled={importing.isPending} onClick={()=>importing.mutate(v.ID)}>同步为会员</Button>}{canSync&&federation.data?.Enabled&&v.Status===1&&<Button variant="outline" size="sm" onClick={()=>{link.reset();setLocalID("");setLinkTarget(v.ID);}}>关联原会员</Button>}</div>}</TableCell></TableRow>)}</TableBody></Table>
+   <Table><TableHeader><TableRow>{["New API ID","用户名","邮箱","角色","状态","TokenShop 关联"].map(h=><TableHead key={h}>{h}</TableHead>)}</TableRow></TableHeader><TableBody>{rows.map(v=><TableRow key={v.ID}><TableCell>#{v.ID}</TableCell><TableCell>{v.Username}</TableCell><TableCell>{v.Email||"未填写"}</TableCell><TableCell><Badge>{v.Role===100?"超级管理员":v.Role===10?"管理员":v.Role===1?"普通会员":"未确认"}</Badge></TableCell><TableCell><Badge tone={v.Status===1?"success":"danger"}>{v.Status===1?"正常":"停用"}</Badge></TableCell><TableCell>{v.LinkedUserID?<Badge tone="success">已关联 #{v.LinkedUserID}</Badge>:<div className="flex flex-wrap items-center gap-2"><Badge>未关联</Badge>{canSync&&federation.data?.Enabled&&v.Status===1&&v.Role===1&&<Button variant="outline" size="sm" disabled={importing.isPending} onClick={()=>importing.mutate(v.ID)}>同步为会员</Button>}{canSync&&federation.data?.Enabled&&v.Status===1&&<Button variant="outline" size="sm" onClick={()=>{link.reset();setLocalID("");setLinkTarget(v.ID);}}>关联原会员</Button>}{canDelete&&federation.data?.Enabled&&v.Role===1&&<NativeMemberDelete id={v.ID} username={v.Username}/>}</div>}</TableCell></TableRow>)}</TableBody></Table>
    <Panel title="关联原 TokenShop 会员" trigger={null} open={linkTarget!==null} onOpenChange={v=>{if(!v)setLinkTarget(null)}}><form className="grid gap-4" onSubmit={e=>{e.preventDefault();link.mutate()}}><Notice title="请核实账号归属">仅将已确认同一人的 New API #{linkTarget} 与原 TokenShop 会员 ID 关联，不按邮箱自动合并，不改托售与收益。</Notice><label className="grid gap-2">原 TokenShop 会员 ID<Input type="number" min={1} value={localID} required onChange={e=>setLocalID(e.target.value)}/></label>{errorText(link.error)}<Button disabled={link.isPending}>确认关联</Button></form></Panel>
    {!rows.length&&<Empty>{term?"没有匹配的 New API 用户":"暂无已同步用户"}</Empty>}
   </>}
@@ -640,6 +680,7 @@ export function Management({ page, user }: { page: string; user: User }) {
   const [term, search] = useState("");
   const federation=useFederation();
   const manage = user.Permissions.includes("roles.manage");
+  const canDelete=Boolean(user.RoleID===2&&user.NewAPIID&&user.Permissions.includes("users.manage")&&federation.data?.Enabled);
   const canReview = user.Permissions.includes("suppliers.review");
   const supplierReviews=useQuery({queryKey:["suppliers","account-management"],queryFn:()=>api<SupplierReview[]>("suppliers"),enabled:page==="users"&&canReview,retry:false,refetchInterval:30000});
   const users = useList<User>("users", page === "users");
@@ -709,7 +750,7 @@ export function Management({ page, user }: { page: string; user: User }) {
             <div className="flex flex-wrap items-start justify-between gap-2"><strong className="min-w-0 break-all">{v.IdentityLabel||v.Email}</strong><Badge tone={v.Enabled?"success":"danger"}>{v.Enabled?"正常":"停用"}</Badge></div>
             {v.NewAPIID&&<span className="text-xs break-all text-muted-foreground">#{v.NewAPIID} · {v.UpstreamEmail||"未绑定邮箱"}</span>}
             <div className="flex flex-wrap gap-2 items-center"><Badge>{v.Role}</Badge>{canReview&&v.RoleID===1&&(supplierReviews.isSuccess?<ReviewBadge review={review}/>:<Badge>{supplierReviews.isError?"审核读取失败":"审核加载中"}</Badge>)}</div>
-            <div className="flex flex-wrap gap-2">{v.ID===user.ID?"当前账号":<>{manage&&roles.data&&<UserEdit user={v} roles={roles.data}/>}{canReview&&supplierReviews.isSuccess&&v.RoleID===1&&v.Enabled&&federation.isSuccess&&(!federation.data?.Enabled||v.NewAPIID)&&<AccountReviewEdit account={v} review={review}/>}</>}</div>
+            <div className="flex flex-wrap gap-2">{v.ID===user.ID?"当前账号":<>{manage&&roles.data&&<UserEdit user={v} roles={roles.data}/>}{canReview&&supplierReviews.isSuccess&&v.RoleID===1&&v.Enabled&&federation.isSuccess&&(!federation.data?.Enabled||v.NewAPIID)&&<AccountReviewEdit account={v} review={review}/>}{canDelete&&v.RoleID===1&&v.NewAPIID&&v.IdentityLabel&&<NativeMemberDelete id={v.NewAPIID} username={v.IdentityLabel}/>}</>}</div>
           </Card>
         })}</div>}
         <div className={page==="users"?"hidden md:block":""}><Table>
@@ -750,6 +791,7 @@ export function Management({ page, user }: { page: string; user: User }) {
                       "只读"
                     )}
                     {v.ID!==user.ID&&canReview&&supplierReviews.isSuccess&&v.RoleID===1&&v.Enabled&&federation.isSuccess&&(!federation.data?.Enabled||v.NewAPIID)&&<AccountReviewEdit account={v} review={supplierReviews.data?.find(r=>r.ID===v.ID)}/>}
+                    {v.ID!==user.ID&&canDelete&&v.RoleID===1&&v.NewAPIID&&v.IdentityLabel&&<NativeMemberDelete id={v.NewAPIID} username={v.IdentityLabel}/>}
                   </div></TableCell>
                 </TableRow>
               ))}
@@ -784,7 +826,7 @@ export function Management({ page, user }: { page: string; user: User }) {
         {page === "audit" && !audit.data?.length && <Empty>暂无审计日志</Empty>}
       </Card>
       )}
-      {page==="users"&&<NewAPIDirectory canSync={user.Permissions.includes("users.manage")}/>}
+      {page==="users"&&<NewAPIDirectory canSync={user.Permissions.includes("users.manage")} canDelete={canDelete}/>}
     </>
   );
 }

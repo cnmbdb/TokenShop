@@ -60,5 +60,31 @@ const username='qa-created-'+Date.now().toString(36), password='QA-created-pass-
   const synced=(await (await admin.request.get(shop+'/api/users')).json()).find(v=>v.NewAPIID===upstream.ID);assert(synced&&synced.RoleID===1);
   assert.equal((await admin.request.post(shop+'/api/users/native-import',{headers:{Origin:shop},data:{NewAPIID:upstream.ID}})).status(),409);
   console.log('PASS existing native member imported by immutable ID, duplicate link rejected');
+  const adminUser=(await (await admin.request.get(shop+'/api/me')).json());
+  const methods=await (await admin.request.get(shop+'/api/users/native-delete-methods')).json();
+  assert(methods.Methods.includes('password'));
+  const remove=(request,id,name,confirmation,pass)=>request.post(shop+'/api/users/native-delete',{headers:{Origin:shop},data:{NewAPIID:id,Username:name,Confirm:confirmation,Method:'password',Password:pass}});
+  assert.equal((await remove(member.request,created.NewAPIID,username,username,password)).status(),403);
+  assert.equal((await remove(admin.request,adminUser.NewAPIID,'qa-root','qa-root',process.env.QA_NEW_ROOT_PASSWORD)).status(),400);
+  assert.equal((await remove(admin.request,created.NewAPIID,username,'wrong',process.env.QA_NEW_ROOT_PASSWORD)).status(),400);
+  assert.equal((await remove(admin.request,created.NewAPIID,username,username,'wrong-password')).status(),403);
+  await p.setViewportSize({width:390,height:844});await p.reload();
+  const mobile=p.locator('.md\\:hidden [data-slot=card]').filter({hasText:username});
+  await mobile.getByRole('button',{name:'删除',exact:true}).click();
+  await p.getByLabel('输入完整用户名确认').fill(username);
+  await p.getByLabel('管理员密码',{exact:true}).fill(process.env.QA_NEW_ROOT_PASSWORD);
+  await p.screenshot({path:'/tmp/tokenshop-admin-delete-mobile.png'});
+  await p.getByRole('button',{name:'确认删除用户'}).click();
+  await p.getByRole('dialog').waitFor({state:'hidden',timeout:30000});
+  const after=(await (await admin.request.get(shop+'/api/users')).json());
+  assert(!after.some(v=>v.NewAPIID===created.NewAPIID));
+  const afterDir=(await (await admin.request.get(shop+'/api/newapi-directory')).json());
+  assert(!afterDir.Users.some(v=>v.ID===created.NewAPIID));
+  assert.equal((await member.request.get(shop+'/api/me')).status(),401);
+  const retryLogin=await member.request.post(native+'/api/user/login',{headers:{Origin:native},data:{username,password}});
+  assert.equal((await retryLogin.json()).success,false);
+  assert(after.some(v=>v.NewAPIID===synced.NewAPIID));
+  console.log('PASS real scoped PAT step-up, wrong password, root/self and ordinary-user protection, mobile delete, native session revoked, TokenShop archive');
+
  }finally{await browser.close()}
 })().catch(e=>{console.error(e);process.exit(1)});

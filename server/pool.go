@@ -162,13 +162,7 @@ func (v node) saleHealth(ctx context.Context, s saleRequirements) string {
 	if strings.Join(v.Models, ",") != s.Models {
 		return "渠道模型与托售设置不符"
 	}
-	var user struct {
-		ID         int64
-		Status     string
-		Balance    float64
-		Groups     []int64 `json:"allowed_groups"`
-		Restricted bool    `json:"restrict_public_groups"`
-	}
+	var user saleNativeUser
 	check, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	if !poolAPI(check, true, fmt.Sprintf("/api/v1/admin/users/%d", s.Service), 0, &user) || user.ID != s.Service {
@@ -177,9 +171,6 @@ func (v node) saleHealth(ctx context.Context, s saleRequirements) string {
 	if user.Status != "active" || !user.Restricted || len(user.Groups) != 1 || user.Groups[0] != v.Group {
 		return "服务用户状态或分组异常"
 	}
-	if user.Balance <= 0 {
-		return "Sub2API 服务用户余额不足"
-	}
 	prices, err := readRatios(check)
 	if err != nil {
 		return "New API 定价核验失败"
@@ -187,6 +178,15 @@ func (v node) saleHealth(ctx context.Context, s saleRequirements) string {
 	var actual float64
 	if json.Unmarshal(prices[saleGroup(v.Owner, v.ID)], &actual) != nil || actual != s.Ratio {
 		return "渠道倍率不一致，请重新同步价格"
+	}
+	if serviceAutoRefillEnabled() && v.Active && v.Approved && v.Enabled && user.Balance <= serviceInitialBalance()/10 {
+		// Other health checks passed and reconciliation holds the resource lock.
+		if v.refillServiceBalance(check, s.Service) {
+			return "正常"
+		}
+	}
+	if user.Balance <= 0 {
+		return "Sub2API 服务用户余额不足"
 	}
 	return "正常"
 }

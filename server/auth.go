@@ -401,6 +401,8 @@ func (a *app) handler() http.Handler {
 	m.HandleFunc("POST /api/users", a.guard("users.manage", saveUser))
 	m.HandleFunc("POST /api/users/native-create", a.guard("users.manage", a.createNativeMember))
 	m.HandleFunc("POST /api/users/native-import", a.guard("users.manage", a.importNativeMember))
+	m.HandleFunc("GET /api/users/native-delete-methods", a.guard("users.manage", a.nativeDeleteMethods))
+	m.HandleFunc("POST /api/users/native-delete", a.guard("users.manage", a.deleteNativeMember))
 	m.HandleFunc("GET /api/pool", a.guard("pool.manage", listPool))
 	m.HandleFunc("POST /api/pool", a.guard("pool.manage", a.poolAction))
 	m.HandleFunc("POST /api/pool/dispatch", a.guard("pool.manage", dispatch))
