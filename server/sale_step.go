@@ -63,12 +63,12 @@ func readSaleGroup(ctx context.Context, b saleStepBinding) (saleNativeGroup, boo
 }
 
 type saleNativeUser struct {
-	ID                  int64
-	Role, Status, Notes string
-	Balance             float64
-	Concurrency         int
-	Groups              []int64 `json:"allowed_groups"`
-	Restricted          bool    `json:"restrict_public_groups"`
+	ID                         int64
+	Role, Status, Notes, Email string
+	Balance                    float64
+	Concurrency                int
+	Groups                     []int64 `json:"allowed_groups"`
+	Restricted                 bool    `json:"restrict_public_groups"`
 }
 
 func readSaleUser(ctx context.Context, b saleStepBinding) (saleNativeUser, bool) {
@@ -146,7 +146,11 @@ func nativeSaleStep(ctx context.Context, b saleStepBinding, step string) saleSte
 		v.field("内部服务余额（USD）", money(u.Balance))
 		v.field("仅允许专属分组", flag(u.Restricted))
 		if u.Balance <= 0 {
-			v.Message = "内部服务余额不足，请联系管理员补充；会员不能自行充值平台服务额度。"
+			if serviceAutoRefillEnabled() {
+				v.Message = "内部服务余额不足，系统将尝试自动补足；若未恢复请联系管理员（会员不能自行充值平台服务额度）。"
+			} else {
+				v.Message = "内部服务余额不足，请联系管理员补充；会员不能自行充值平台服务额度。"
+			}
 		}
 	case "key":
 		v.field("密钥编号", sid(b.Key))
