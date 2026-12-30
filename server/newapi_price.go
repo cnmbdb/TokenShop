@@ -20,6 +20,10 @@ var errNewAuth = errors.New("New API 管理令牌失效或权限不足")
 var errNewPricing = errors.New("New API 定价写入或回读失败，渠道保持下架")
 
 func newAPIRequest(ctx context.Context, method, path string, body, out any) error {
+	return newAPIRequestWithProof(ctx, method, path, body, out, "")
+}
+
+func newAPIRequestWithProof(ctx context.Context, method, path string, body, out any, proof string) error {
 	base := strings.TrimRight(os.Getenv("NEW_API_URL"), "/")
 	id, err := strconv.ParseInt(os.Getenv("NEW_API_USER_ID"), 10, 64)
 	token := strings.TrimSpace(os.Getenv("NEW_API_ACCESS_TOKEN"))
@@ -41,6 +45,9 @@ func newAPIRequest(ctx context.Context, method, path string, body, out any) erro
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("New-Api-User", strconv.FormatInt(id, 10))
 	req.Header.Set("Content-Type", "application/json")
+	if proof != "" {
+		req.Header.Set("X-Security-Proof", proof)
+	}
 	client := http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := client.Do(req)
 	if err != nil {

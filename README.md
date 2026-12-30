@@ -254,3 +254,5 @@ New API v1.0.0-rc.53 的官方 Umami 分析脚本加载器支持外部 JS URL。
 - 验证：`server/newapi_navigation_test.go` 覆盖开关、HTML/SSE、Cookie 隔离、版本冲突、普通用户拒绝和管理员保存。提供 `deploy/qa/newapi_navigation_browser.cjs`，在隔离联调环境中启动官方 New API、TokenShop 和代理后，设置 `QA_SHOP_ORIGIN`、`QA_NEW_ORIGIN`、已初始化的测试 Root 密码 `QA_SHOP_ADMIN_PASSWORD`/`QA_NEW_ROOT_PASSWORD` 与 `PLAYWRIGHT_CORE`、`CHROME_PATH` 运行；使用独立测试账号及数据库。
 
 - [New API 统一身份授权网关（可选 dev 方案）](deploy/auth-gateway.md)
+
+**统一账号删除（账号管理）**：仅与配置的 `NEW_API_USER_ID` 对应的 New API Root 统一登录后可以删除普通用户，令牌须包含 `user:read`、`user:write`。输入完整用户名确认，并使用原生 `admin.user.delete` 验证（密码或两步验证）；仅调用官方软删除接口 `POST /api/user/manage`，不调用永久删除接口。启用密码加密时使用 New API 的公开加密密钥；若仅支持 Passkey，则前往 New API 原生用户管理。删除前检查仍在运营或处理中托售资源，须先下架并完成请求。核实软删除后禁用 TokenShop 会员并注销全部会话、立即从活跃目录移除，历史账目不删除。

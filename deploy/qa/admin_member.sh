@@ -20,9 +20,10 @@ export NEW_API_USER_ID=1
 export NEW_API_ACCESS_TOKEN=$(python3 - <<'PY'
 import json,os,urllib.request
 o=os.environ['QA_NEW_ORIGIN'];op=urllib.request.build_opener(urllib.request.ProxyHandler({}))
-def req(path,body=None,token=None,method=None):
+def req(path,body=None,token=None,method=None,proof=None):
  h={'Content-Type':'application/json','Origin':o}
  if token:h.update(Authorization='Bearer '+token, **{'New-Api-User':'1'})
+ if proof:h['X-Security-Proof']=proof
  q=urllib.request.Request(o+'/api/'+path,data=None if body is None else json.dumps(body).encode(),headers=h,method=method)
  with op.open(q,timeout=15) as r: d=json.load(r)
  assert d.get('success'),path
@@ -32,8 +33,10 @@ pw=os.environ['QA_NEW_ROOT_PASSWORD']
 req('setup',dict(username='qa-root',password=pw,confirmPassword=pw))
 token=req('user/login',dict(username='qa-root',password=pw))['access_token']
 req('option/',{'key':'ServerAddress','value':o},token,'PUT')
-# Use the disposable native Root access token, never a production token.
-print(token)
+# Match production: scoped management PAT, not a temporary browser JWT.
+scopes=['user:read','user:write']
+proof=req('verify',{'scope':'access_token.generate','method':'password','password':pw,'context':{'scopes':scopes,'expires_at':0}},token)['proof_token']
+print(req('user/access_tokens',{'name':'qa-integration','scopes':scopes,'expires_at':0},token,proof=proof)['token'])
 PY
 )
 export DATABASE_URL="postgres://postgres:$POSTGRES_PASSWORD@$pg:5432/postgres?sslmode=disable"
