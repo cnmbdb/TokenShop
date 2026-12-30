@@ -48,6 +48,8 @@ const grants: Record<string, string> = {
   "verify.read": "工作台与来源核对",
   "users.read": "查看账号",
   "audit.read": "查看审计日志",
+  "settlement.read": "查看托售结算",
+  "settlement.manage": "管理供应商手续费",
   "users.manage": "管理账号",
   "roles.manage": "管理角色",
   "integrations.manage": "系统集成",

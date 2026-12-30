@@ -254,7 +254,7 @@ func saveRole(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u User) {
 		}
 		seen := map[string]bool{}
 		for _, p := range in.Permissions {
-			if seen[p] || (p != "verify.read" && p != "users.read" && p != "audit.read") {
+			if seen[p] || (p != "verify.read" && p != "users.read" && p != "audit.read" && p != "settlement.read") {
 				fail(w, 400, "不允许授予该权限")
 				return
 			}

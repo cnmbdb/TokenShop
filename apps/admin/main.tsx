@@ -19,12 +19,14 @@ import {
   Shield,
   ScrollText,
   Mail,
+  Wallet,
 } from "lucide-react";
 import { Panel, Button, Separator, Switch, Breadcrumb, BreadcrumbList, BreadcrumbItem, BreadcrumbPage, BreadcrumbSeparator, LoadingRows, Notice } from "./components/ui";
 import { cn } from "./utils";
 import "./style.css";
 
 import { Session, Account, LogoutButton, Management, type User } from "./identity";
+const Settlement = lazy(() => import("./settlement").then(m=>({default:m.Settlement})));
 const Pool = lazy(() => import("./pool").then((m) => ({ default: m.Pool })));
 const Verify = lazy(() => import("./verify").then((m) => ({ default: m.Verify })));
 const Integrations = lazy(() => import("./integrations").then((m) => ({ default: m.Integrations })));
@@ -40,6 +42,7 @@ const menus = [
   },
   { perm: "verify.read", id: "verify", name: "来源核对", icon: ScanLine },
   { id: "pool", name: "算力资源池", icon: Server, perm: "pool.manage" },
+  { id: "settlement", name: "托售结算", icon: Wallet, perm: "settlement.read" },
   { id: "users", name: "账号管理", icon: Users, perm: "users.read" },
   { id: "roles", name: "角色权限", icon: Shield, perm: "roles.manage" },
   {
@@ -69,10 +72,12 @@ function usePreference(key: string) {
   );
   return [value, set] as const;
 }
+const hiddenMenus = new Set(["overview", "verify", "roles", "mail", "components"]);
 function App({ user }: { user: User }) {
   const routes = menus.filter((m) => user.Permissions.includes(m.perm));
+  const visibleRoutes = routes.filter(r=>!hiddenMenus.has(r.id));
   const [hash, setHash] = useState(location.hash);
-  const page = routes.find((r) => "#/" + r.id === hash) ?? routes[0];
+  const page = routes.find((r) => "#/" + r.id === hash) ?? visibleRoutes[0];
   const [dark, setDark] = usePreference("dark");
   const [small, setSmall] = usePreference("collapsed");
   const [mobile, setMobile] = useState(false);
@@ -98,7 +103,7 @@ function App({ user }: { user: User }) {
   function nav(compact = false) {
     return (
       <nav aria-label="主导航" className="space-y-1">
-        {routes.map(({ id, name, icon: Icon }, i) => (
+        {visibleRoutes.map(({ id, name, icon: Icon }, i) => (
           <div key={id}>
             {id === "components" && <Separator className="my-5" />}
             {!compact && (i === 0 || id === "components") && (
@@ -221,6 +226,8 @@ function App({ user }: { user: User }) {
           <Suspense fallback={<LoadingRows label="正在加载页面…" />}>
           {page.id === "pool" ? (
             <Pool />
+          ) : page.id === "settlement" ? (
+            <Settlement />
           ) : page.id === "suppliers" ? (
             <Suppliers user={user} review />
           ) : page.id === "mail" ? (

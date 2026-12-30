@@ -404,6 +404,11 @@ func (a *app) handler() http.Handler {
 	m.HandleFunc("GET /api/users/native-delete-methods", a.guard("users.manage", a.nativeDeleteMethods))
 	m.HandleFunc("POST /api/users/native-delete", a.guard("users.manage", a.deleteNativeMember))
 	m.HandleFunc("GET /api/pool", a.guard("pool.manage", listPool))
+	m.HandleFunc("GET /api/settlement", a.guard("settlement.read", listSettlement))
+	m.HandleFunc("POST /api/settlement/fee", a.guard("settlement.manage", setSupplierFee))
+	m.HandleFunc("GET /api/settlement/ledger", a.guard("settlement.read", listSettlementLedger))
+	m.HandleFunc("GET /api/settlement/resources", a.guard("settlement.read", listUsageResources))
+	m.HandleFunc("GET /api/settlement/usage", a.guard("settlement.read", listSettlementUsage))
 	m.HandleFunc("POST /api/pool", a.guard("pool.manage", a.poolAction))
 	m.HandleFunc("POST /api/pool/dispatch", a.guard("pool.manage", dispatch))
 	m.HandleFunc("GET /api/provisioning", a.guard("integrations.manage", provisioning))
@@ -508,6 +513,7 @@ func main() {
 	go a.mailWorker()
 	go a.monitor()
 	go a.saleWorker(context.Background())
+	go a.receiptWorker(context.Background())
 	listen := "127.0.0.1:8080"
 	var handler http.Handler = a.handler()
 	if os.Getenv("TOKSHOP_CONTAINER") == "1" {
