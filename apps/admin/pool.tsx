@@ -32,6 +32,8 @@ type Node = {
   ID: number;
   Name: string;
   Owner: number;
+  OwnerName: string;
+  OwnerUsername: string;
   Account: number;
   Group: number;
   Channel: number;
@@ -106,7 +108,7 @@ export function Pool() {
   const visible = rows.filter(
     (n) =>
       (filter === "all" || state(n) === filter) &&
-      [n.Name, n.Owner, n.Channel, n.Account, names[n.Provider], ...n.Models]
+      [n.Name, n.OwnerName, n.OwnerUsername, n.Owner, n.Channel, n.Account, names[n.Provider], ...n.Models]
         .join(" ")
         .toLowerCase()
         .includes(search.trim().toLowerCase()),
@@ -238,7 +240,7 @@ export function Pool() {
                   <TableCell>
                     {n.Name}
                     <p className="text-xs text-muted-foreground">
-                      {names[n.Provider]} · 供应商 #{n.Owner}
+                      {names[n.Provider]} · 供应商 {n.OwnerName || n.OwnerUsername || "未设置名称"}
                     </p>
                   </TableCell>
                   <TableCell>

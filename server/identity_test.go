@@ -358,6 +358,41 @@ func testIdentity(t *testing.T, live bool) {
 		if e := json.Unmarshal(call(admin, "pool", "", 200).Body.Bytes(), &nodes); e != nil || len(nodes) != 2 {
 			t.Fatalf("nodes %v %v", nodes, e)
 		}
+		for _, v := range nodes {
+			if v.OwnerName != "A" || v.OwnerUsername != "" {
+				t.Fatalf("supplier alias not returned: %+v", v)
+			}
+		}
+		// Only the exact linked directory identity can supply a fallback name.
+		owner := nodes[0].Owner
+		if _, e := scoped.Exec("INSERT INTO newapi_directory(id,username,email,status,seen) VALUES(98765,'native-member','private@example.test',1,true)"); e != nil {
+			t.Fatal(e)
+		}
+		if _, e := scoped.Exec("INSERT INTO newapi_links(issuer,newapi_id,user_id,oauth_bound) VALUES($1,98765,$2,true)", directoryIssuer(), owner); e != nil {
+			t.Fatal(e)
+		}
+		if _, e := scoped.Exec("UPDATE suppliers SET name=' ' WHERE user_id=$1", owner); e != nil {
+			t.Fatal(e)
+		}
+		reply := call(admin, "pool", "", 200).Body.Bytes()
+		var fallback []node
+		if json.Unmarshal(reply, &fallback) != nil || len(fallback) != 2 || strings.Contains(string(reply), "private@example.test") {
+			t.Fatal("invalid supplier identity list")
+		}
+		for _, v := range fallback {
+			if v.OwnerName != "native-member" || v.OwnerUsername != "native-member" {
+				t.Fatalf("username fallback: %+v", v)
+			}
+		}
+		if _, e := scoped.Exec("UPDATE suppliers SET name='A' WHERE user_id=$1", owner); e != nil {
+			t.Fatal(e)
+		}
+		if _, e := scoped.Exec("DELETE FROM newapi_links WHERE newapi_id=98765"); e != nil {
+			t.Fatal(e)
+		}
+		if _, e := scoped.Exec("DELETE FROM newapi_directory WHERE id=98765"); e != nil {
+			t.Fatal(e)
+		}
 		var remote *httptest.Server
 		var statuses [2]atomic.Int32
 		var cooling atomic.Bool
