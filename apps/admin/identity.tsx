@@ -8,7 +8,7 @@ import {
   Button,
   Card,
   Empty,
-  Input,
+  Input, Textarea,
   Avatar, AvatarFallback,
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
   DropdownMenuSeparator, DropdownMenuTrigger,
@@ -35,6 +35,7 @@ export type User = {
   EmailVerified: boolean;
   IdentityLabel?: string;
   NewAPIID?: number;
+  UpstreamEmail?: string;
 };
 type Role = {
   ID: number;
@@ -378,7 +379,7 @@ function useSave(path: string) {
     mutationFn: (v: unknown) => api(path, v),
     onSuccess: () => {
       show(false);
-      for (const id of ["users", "roles", "audit"])
+      for (const id of ["users", "roles", "audit", "suppliers", "newapi-directory"])
         cache.invalidateQueries({ queryKey: [id] });
     },
   });
@@ -394,6 +395,42 @@ function useSave(path: string) {
       },
     },
   };
+}
+function NativeMemberCreate() {
+  const {panel,save}=useSave("users/native-create");
+  return <Panel {...panel} title="新建用户" trigger={<Button><Plus/>新建用户</Button>}>
+    <form className="grid gap-4" onSubmit={e=>save.mutate(field(e))}>
+      <label className="grid gap-2">用户名<Input name="Username" required maxLength={20} pattern={"[A-Za-z0-9][A-Za-z0-9_.\\-]{0,19}"} autoComplete="off" placeholder="登录使用的用户名"/></label>
+      <label className="grid gap-2">显示名称（选填）<Input name="DisplayName" maxLength={20}/></label>
+      <label className="grid gap-2">初始密码<Input name="Password" type="password" minLength={12} maxLength={128} required autoComplete="new-password"/></label>
+      <label className="grid gap-2">账号角色<Input readOnly value="普通会员"/></label>
+      <p className="text-xs text-muted-foreground">创建后可使用同一账号登录两个站点，邮箱由用户自行绑定。</p>
+      {errorText(save.error)}<Button disabled={save.isPending}>{save.isPending?"正在创建…":"确认创建"}</Button>
+    </form>
+  </Panel>
+}
+type SupplierReview={ID:number;Revision:number;Name:string;Description:string;Status:"pending"|"approved"|"rejected"|"suspended";Reason:string};
+const reviewNames={pending:"待审核",approved:"已通过",rejected:"已驳回",suspended:"已暂停"};
+function ReviewBadge({review}:{review?:SupplierReview}) {
+ return <Badge tone={review?.Status==="approved"?"success":review?.Status==="pending"?"warning":review?"danger":"neutral"}>{review?reviewNames[review.Status]:"未申请"}</Badge>
+}
+function AccountReviewEdit({account,review}:{account:User;review?:SupplierReview}) {
+ const {panel,save}=useSave("suppliers");
+ const [status,setStatus]=useState("approved");
+ const options=review?.Status==="pending"?["approved","rejected"]:review?.Status==="approved"?["suspended"]:["approved"];
+ useEffect(()=>{if(!panel.open)setStatus(options[0])},[panel.open,review?.Status]);
+ return <Panel {...panel} title="编辑供应商审核" trigger={<Button variant="outline" size="sm">编辑审核</Button>}>
+  <form className="grid gap-4" onSubmit={e=>save.mutate({...field(e),ID:account.ID,Revision:review?.Revision??0,Status:status})}>
+   <strong className="break-all">{account.IdentityLabel||account.Email}</strong>
+   <div className="flex items-center justify-between">当前审核状态<ReviewBadge review={review}/></div>
+   {!review&&<><label className="grid gap-2">供应商名称<Input name="Name" required maxLength={48} defaultValue={account.IdentityLabel||account.Email}/></label><label className="grid gap-2">供应说明<Textarea name="Description" required maxLength={500} placeholder="如：管理员已核实供应商资格"/></label></>}
+   {review&&<p className="text-sm text-muted-foreground break-words">{review.Name} · {review.Description}</p>}
+   <label className="grid gap-2">新的审核状态<SelectField label="新的审核状态" name="Status" value={status} onValueChange={setStatus} items={options.map(value=>({value,label:reviewNames[value as keyof typeof reviewNames]}))}/></label>
+   <label className="grid gap-2">审核反馈{status==="approved"?"（选填）":"（必填）"}<Textarea name="Reason" maxLength={300} required={status!=="approved"}/></label>
+   <p className="text-xs text-muted-foreground">审核通过后会员可进入托售中心；操作保留审核历史。</p>
+   {errorText(save.error)}<Button disabled={save.isPending}>保存审核状态</Button>
+  </form>
+ </Panel>
 }
 function UserEdit({ user, roles }: { user?: User; roles: Role[] }) {
   const { panel, save } = useSave("users");
@@ -580,6 +617,7 @@ function NewAPIDirectory({canSync}:{canSync:boolean}){
  const [term,search]=useState("");const federation=useFederation();const cache=useQueryClient();
  const [linkTarget,setLinkTarget]=useState<number|null>(null);const [localID,setLocalID]=useState("");
  const link=useMutation({mutationFn:()=>api("newapi-directory/link",{NewAPIID:linkTarget,UserID:Number(localID)}),onSuccess:()=>{setLinkTarget(null);setLocalID("");q.refetch();}});
+ const importing=useMutation({mutationFn:(id:number)=>api("users/native-import",{NewAPIID:id}),onSuccess:()=>{void cache.invalidateQueries({queryKey:["users"]});void cache.invalidateQueries({queryKey:["suppliers"]});q.refetch();}});
  const q=useQuery({queryKey:["newapi-directory"],queryFn:()=>api<DirectorySnapshot>("newapi-directory"),retry:false,refetchInterval:60000});
  const sync=useMutation({mutationFn:()=>api("newapi-directory",{}),onSuccess:()=>{void cache.invalidateQueries({queryKey:["users"]});void cache.invalidateQueries({queryKey:["suppliers"]});},onSettled:()=>q.refetch()});
  const rows=(q.data?.Users||[]).filter(v=>[v.ID,v.Username,v.Email].join(" ").toLowerCase().includes(term.trim().toLowerCase()));
@@ -589,10 +627,10 @@ function NewAPIDirectory({canSync}:{canSync:boolean}){
   </div>
   {q.data?.LastSuccess&&<p className="text-xs text-muted-foreground">最近成功：{new Date(q.data.LastSuccess).toLocaleString()}</p>}
   {q.data?.Error&&<Notice title="同步未完成">{q.data.Error}</Notice>}
-  {errorText(sync.error)}
+  {errorText(sync.error)}{errorText(importing.error)}
   {q.isPending?<LoadingRows label="正在读取 New API 用户目录…"/>:q.isError?<Notice title="目录加载失败" error retry={()=>q.refetch()}/>:<>
    <div className="flex flex-wrap items-center justify-between gap-2"><SearchField aria-label="搜索 New API 用户" placeholder="搜索 ID、用户名或邮箱" value={term} onChange={(e)=>search(e.target.value)} onClear={()=>search("")}/><Badge>{rows.length} 条</Badge></div>
-   <Table><TableHeader><TableRow>{["New API ID","用户名","邮箱","角色","状态","TokenShop 关联"].map(h=><TableHead key={h}>{h}</TableHead>)}</TableRow></TableHeader><TableBody>{rows.map(v=><TableRow key={v.ID}><TableCell>#{v.ID}</TableCell><TableCell>{v.Username}</TableCell><TableCell>{v.Email||"未填写"}</TableCell><TableCell><Badge>{v.Role===100?"超级管理员":v.Role===10?"管理员":v.Role===1?"普通会员":"未确认"}</Badge></TableCell><TableCell><Badge tone={v.Status===1?"success":"danger"}>{v.Status===1?"正常":"停用"}</Badge></TableCell><TableCell>{v.LinkedUserID?<Badge tone="success">已关联 #{v.LinkedUserID}</Badge>:<div className="flex items-center gap-2"><Badge>未关联</Badge>{canSync&&federation.data?.Enabled&&v.Status===1&&<Button variant="outline" size="sm" onClick={()=>{link.reset();setLocalID("");setLinkTarget(v.ID);}}>关联原会员</Button>}</div>}</TableCell></TableRow>)}</TableBody></Table>
+   <Table><TableHeader><TableRow>{["New API ID","用户名","邮箱","角色","状态","TokenShop 关联"].map(h=><TableHead key={h}>{h}</TableHead>)}</TableRow></TableHeader><TableBody>{rows.map(v=><TableRow key={v.ID}><TableCell>#{v.ID}</TableCell><TableCell>{v.Username}</TableCell><TableCell>{v.Email||"未填写"}</TableCell><TableCell><Badge>{v.Role===100?"超级管理员":v.Role===10?"管理员":v.Role===1?"普通会员":"未确认"}</Badge></TableCell><TableCell><Badge tone={v.Status===1?"success":"danger"}>{v.Status===1?"正常":"停用"}</Badge></TableCell><TableCell>{v.LinkedUserID?<Badge tone="success">已关联 #{v.LinkedUserID}</Badge>:<div className="flex flex-wrap items-center gap-2"><Badge>未关联</Badge>{canSync&&federation.data?.Enabled&&v.Status===1&&v.Role===1&&<Button variant="outline" size="sm" disabled={importing.isPending} onClick={()=>importing.mutate(v.ID)}>同步为会员</Button>}{canSync&&federation.data?.Enabled&&v.Status===1&&<Button variant="outline" size="sm" onClick={()=>{link.reset();setLocalID("");setLinkTarget(v.ID);}}>关联原会员</Button>}</div>}</TableCell></TableRow>)}</TableBody></Table>
    <Panel title="关联原 TokenShop 会员" trigger={null} open={linkTarget!==null} onOpenChange={v=>{if(!v)setLinkTarget(null)}}><form className="grid gap-4" onSubmit={e=>{e.preventDefault();link.mutate()}}><Notice title="请核实账号归属">仅将已确认同一人的 New API #{linkTarget} 与原 TokenShop 会员 ID 关联，不按邮箱自动合并，不改托售与收益。</Notice><label className="grid gap-2">原 TokenShop 会员 ID<Input type="number" min={1} value={localID} required onChange={e=>setLocalID(e.target.value)}/></label>{errorText(link.error)}<Button disabled={link.isPending}>确认关联</Button></form></Panel>
    {!rows.length&&<Empty>{term?"没有匹配的 New API 用户":"暂无已同步用户"}</Empty>}
   </>}
@@ -602,18 +640,20 @@ export function Management({ page, user }: { page: string; user: User }) {
   const [term, search] = useState("");
   const federation=useFederation();
   const manage = user.Permissions.includes("roles.manage");
+  const canReview = user.Permissions.includes("suppliers.review");
+  const supplierReviews=useQuery({queryKey:["suppliers","account-management"],queryFn:()=>api<SupplierReview[]>("suppliers"),enabled:page==="users"&&canReview,retry:false,refetchInterval:30000});
   const users = useList<User>("users", page === "users");
   const roles = useList<Role>("roles", manage && page !== "audit");
   const audit = useList<Entry>("audit", page === "audit");
   const source = page === "users" ? users : page === "roles" ? roles : audit;
   const blocked = manage && page === "users" && roles.isError;
-  const refresh = () => { void source.refetch(); if (manage && page === "users") void roles.refetch(); };
+  const refresh = () => { void source.refetch(); if (manage && page === "users") void roles.refetch(); if(page==="users"&&canReview)void supplierReviews.refetch(); };
   const rows = users.data?.filter((v) =>
-    (v.Email + v.Role).toLowerCase().includes(term.trim().toLowerCase()),
+    (v.Email + " " + (v.IdentityLabel||"") + " " + (v.UpstreamEmail||"") + " " + v.Role).toLowerCase().includes(term.trim().toLowerCase()),
   );
   const headers =
     page === "users"
-      ? ["邮箱", "角色", "状态", "最近登录", "操作"]
+      ? ["账号", "角色", "状态", ...(canReview?["供应商审核"]:[]), "最近登录", "操作"]
       : page === "roles"
         ? ["角色", "权限范围", "操作"]
         : ["时间", "操作人", "操作", "详情"];
@@ -637,8 +677,8 @@ export function Management({ page, user }: { page: string; user: User }) {
         action={
           page === "roles" ? (
             <RoleEdit />
-          ) : page === "users" && roles.data && manage ? (
-            federation.data?.Enabled?<Button variant="outline" onClick={()=>location.assign(federation.data!.NewAPIOrigin+"/users")}>在 New API 管理用户</Button>:<UserEdit roles={roles.data} />
+          ) : page === "users" && roles.data && manage && federation.isSuccess ? (
+            federation.data?.Enabled?<NativeMemberCreate/>:<UserEdit roles={roles.data} />
           ) : null
         }
       />
@@ -655,7 +695,7 @@ export function Management({ page, user }: { page: string; user: User }) {
               value={term}
               onChange={(e) => search(e.target.value)}
               onClear={() => search("")}
-              placeholder="搜索邮箱或角色"
+              placeholder="搜索用户名、邮箱或角色"
             />
           )}
           <div className="ml-auto flex items-center gap-2">
@@ -663,7 +703,16 @@ export function Management({ page, user }: { page: string; user: User }) {
             <Button type="button" variant="outline" size="sm" disabled={source.isFetching} onClick={refresh}>刷新</Button>
           </div>
         </div>
-        <Table>
+        {page==="users"&&<div className="grid gap-3 md:hidden">{rows?.map(v=>{
+          const review=supplierReviews.data?.find(r=>r.ID===v.ID);
+          return <Card key={v.ID} className="p-3 gap-2">
+            <div className="flex flex-wrap items-start justify-between gap-2"><strong className="min-w-0 break-all">{v.IdentityLabel||v.Email}</strong><Badge tone={v.Enabled?"success":"danger"}>{v.Enabled?"正常":"停用"}</Badge></div>
+            {v.NewAPIID&&<span className="text-xs break-all text-muted-foreground">#{v.NewAPIID} · {v.UpstreamEmail||"未绑定邮箱"}</span>}
+            <div className="flex flex-wrap gap-2 items-center"><Badge>{v.Role}</Badge>{canReview&&v.RoleID===1&&(supplierReviews.isSuccess?<ReviewBadge review={review}/>:<Badge>{supplierReviews.isError?"审核读取失败":"审核加载中"}</Badge>)}</div>
+            <div className="flex flex-wrap gap-2">{v.ID===user.ID?"当前账号":<>{manage&&roles.data&&<UserEdit user={v} roles={roles.data}/>}{canReview&&supplierReviews.isSuccess&&v.RoleID===1&&v.Enabled&&federation.isSuccess&&(!federation.data?.Enabled||v.NewAPIID)&&<AccountReviewEdit account={v} review={review}/>}</>}</div>
+          </Card>
+        })}</div>}
+        <div className={page==="users"?"hidden md:block":""}><Table>
           <TableHeader>
             <TableRow>
               {headers.map((h) => (
@@ -675,19 +724,20 @@ export function Management({ page, user }: { page: string; user: User }) {
             {page === "users" &&
               rows?.map((v) => (
                 <TableRow key={v.ID}>
-                  <TableCell><div className="grid gap-1"><span>{v.Email}</span><span className="w-fit"><Badge tone={v.EmailVerified?"success":"neutral"}>{v.EmailVerified?"邮箱已验证":"邮箱未验证"}</Badge></span></div></TableCell>
+                  <TableCell><div className="grid gap-1"><span className="break-all">{v.IdentityLabel||v.Email}</span>{v.NewAPIID?<span className="text-xs text-muted-foreground break-all">#{v.NewAPIID} · {v.UpstreamEmail||"未绑定邮箱"}</span>:<span className="w-fit"><Badge tone={v.EmailVerified?"success":"neutral"}>{v.EmailVerified?"邮箱已验证":"邮箱未验证"}</Badge></span>}</div></TableCell>
                   <TableCell>{v.Role}</TableCell>
                   <TableCell>
                     <Badge tone={v.Enabled ? "success" : "danger"}>
                       {v.Enabled ? "正常" : "停用"}
                     </Badge>
                   </TableCell>
+                  {canReview&&<TableCell>{v.RoleID!==1?"—":supplierReviews.isSuccess?<ReviewBadge review={supplierReviews.data?.find(r=>r.ID===v.ID)}/>:supplierReviews.isError?"读取失败":"加载中"}</TableCell>}
                   <TableCell>
                     {v.LastLogin
                       ? new Date(v.LastLogin).toLocaleString()
                       : "未登录"}
                   </TableCell>
-                  <TableCell>
+                  <TableCell><div className="flex flex-wrap gap-2">
                     {v.ID === user.ID ? (
                       "当前账号"
                     ) : manage && roles.data ? (
@@ -699,7 +749,8 @@ export function Management({ page, user }: { page: string; user: User }) {
                     ) : (
                       "只读"
                     )}
-                  </TableCell>
+                    {v.ID!==user.ID&&canReview&&supplierReviews.isSuccess&&v.RoleID===1&&v.Enabled&&federation.isSuccess&&(!federation.data?.Enabled||v.NewAPIID)&&<AccountReviewEdit account={v} review={supplierReviews.data?.find(r=>r.ID===v.ID)}/>}
+                  </div></TableCell>
                 </TableRow>
               ))}
             {page === "roles" &&
@@ -727,7 +778,7 @@ export function Management({ page, user }: { page: string; user: User }) {
                 </TableRow>
               ))}
           </TableBody>
-        </Table>
+        </Table></div>
         {page === "users" && !rows?.length && <Empty description={term ? "试试其他邮箱或角色。" : "当前没有账号。"} action={term && <Button variant="outline" onClick={() => search("")}>清除搜索</Button>}>没有符合条件的账号</Empty>}
         {page === "roles" && !roles.data?.length && <Empty>暂无角色</Empty>}
         {page === "audit" && !audit.data?.length && <Empty>暂无审计日志</Empty>}
