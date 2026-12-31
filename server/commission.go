@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -84,12 +85,36 @@ type receiptTarget struct {
 type sourceUsage struct {
 	nativeUsageLog
 	ChannelName string `json:"channel_name"`
+	Other       string `json:"other"`
 }
 type sourcePage struct {
 	Items    []sourceUsage
 	Total    int
 	Page     int
 	PageSize int `json:"page_size"`
+}
+
+// rc.53 generates public task IDs from 32 random alphanumeric characters.
+// Async billing logs get a fresh request_id, but carry task_id in "other".
+// Only retain a digest of that identifier, not the raw metadata.
+var nativeTaskID = regexp.MustCompile(`^task_[0-9a-zA-Z]{32}$`)
+
+func receiptTask(item sourceUsage) (key string, adjustment bool) {
+	var meta struct {
+		Task        string `json:"task_id"`
+		PreConsumed *int64 `json:"pre_consumed_quota"`
+		Actual      *int64 `json:"actual_quota"`
+		IsTask      bool   `json:"is_task"`
+	}
+	if json.Unmarshal([]byte(item.Other), &meta) != nil {
+		return "", false
+	}
+	adjustment = item.Type == 6 || meta.PreConsumed != nil || meta.Actual != nil
+	if nativeTaskID.MatchString(meta.Task) {
+		return fmt.Sprintf("%x", digest(meta.Task)), adjustment
+	}
+	// An async adjustment without a verified ID must not guess a historical fee.
+	return "", meta.PreConsumed != nil || meta.Actual != nil || (item.Type == 6 && (meta.IsTask || meta.Task != ""))
 }
 
 const receiptPageSize = 100
@@ -138,10 +163,11 @@ func fetchReceiptWindow(ctx context.Context, v receiptTarget, start, end time.Ti
 func storeReceipt(ctx context.Context, tx *sql.Tx, v receiptTarget, item sourceUsage, unit string) error {
 	source := sourceReceiptID(v, item)
 	occurred := time.Unix(item.Created, 0).UTC()
+	taskKey, taskAdjustment := receiptTask(item)
 	// Existing IDs must have identical immutable fields. This detects log ID
 	// reuse or unstable ClickHouse presentation IDs instead of double booking.
 	var same bool
-	e := tx.QueryRowContext(ctx, `SELECT owner_id=$2 AND resource_id=$3 AND channel_id=$4 AND native_id=$5 AND request_id=$6 AND kind=$7 AND model=$8 AND occurred_at=$9 AND quota=$10 FROM consignment_receipts WHERE source_id=$1`, source, v.Owner, v.ID, v.Channel, item.ID, item.Request, item.Type, item.Model, occurred, item.Quota).Scan(&same)
+	e := tx.QueryRowContext(ctx, `SELECT owner_id=$2 AND resource_id=$3 AND channel_id=$4 AND native_id=$5 AND request_id=$6 AND kind=$7 AND model=$8 AND occurred_at=$9 AND quota=$10 AND task_key=$11 AND task_adjustment=$12 FROM consignment_receipts WHERE source_id=$1`, source, v.Owner, v.ID, v.Channel, item.ID, item.Request, item.Type, item.Model, occurred, item.Quota, taskKey, taskAdjustment).Scan(&same)
 	if e == nil {
 		if !same {
 			return errors.New("上游日志编号冲突，停止入账")
@@ -159,11 +185,15 @@ func storeReceipt(ctx context.Context, tx *sql.Tx, v receiptTarget, item sourceU
 		return e
 	}
 	issue := ""
-	if item.Type == 6 {
-		// Refunds use the original order's fee when a stable request matches.
+	if item.Type == 6 || taskAdjustment {
+		// A native asynchronous task's adjustment uses its unique original
+		// charge, even when the log request IDs differ. Match only exact mapping,
+		// model and chronological predecessor, and require a single original.
 		var original, originalUnit string
-		if item.Request != "" {
-			e = tx.QueryRowContext(ctx, `SELECT min(rate)::text,min(unit)::text FROM consignment_receipts WHERE owner_id=$1 AND resource_id=$2 AND request_id=$3 AND kind=2 AND event_id IS NOT NULL HAVING count(*)>0 AND min(rate)=max(rate) AND min(unit)=max(unit)`, v.Owner, v.ID, item.Request).Scan(&original, &originalUnit)
+		if taskKey != "" {
+			e = tx.QueryRowContext(ctx, `SELECT min(rate)::text,min(unit)::text FROM consignment_receipts WHERE owner_id=$1 AND resource_id=$2 AND channel_id=$3 AND model=$4 AND task_key=$5 AND kind=2 AND NOT task_adjustment AND event_id IS NOT NULL AND (occurred_at<$6 OR (occurred_at=$6 AND native_id<$7)) HAVING count(*)=1`, v.Owner, v.ID, v.Channel, item.Model, taskKey, occurred, item.ID).Scan(&original, &originalUnit)
+		} else if !taskAdjustment && item.Type == 6 && item.Request != "" {
+			e = tx.QueryRowContext(ctx, `SELECT min(rate)::text,min(unit)::text FROM consignment_receipts WHERE owner_id=$1 AND resource_id=$2 AND channel_id=$3 AND model=$4 AND request_id=$5 AND kind=2 AND event_id IS NOT NULL AND (occurred_at<$6 OR (occurred_at=$6 AND native_id<$7)) HAVING count(*)=1`, v.Owner, v.ID, v.Channel, item.Model, item.Request, occurred, item.ID).Scan(&original, &originalUnit)
 		} else {
 			e = sql.ErrNoRows
 		}
@@ -172,6 +202,8 @@ func storeReceipt(ctx context.Context, tx *sql.Tx, v receiptTarget, item sourceU
 			unit = originalUnit
 		} else if e != sql.ErrNoRows {
 			return e
+		} else if taskKey != "" || taskAdjustment {
+			issue = "异步任务差额无法核实原单，待人工核对"
 		} else {
 			var count int
 			if e = tx.QueryRowContext(ctx, "SELECT count(DISTINCT rate) FROM supplier_commission_rates WHERE owner_id=$1 AND effective_at<=$2", v.Owner, occurred).Scan(&count); e != nil {
@@ -204,9 +236,9 @@ func storeReceipt(ctx context.Context, tx *sql.Tx, v receiptTarget, item sourceU
 		event = source
 	}
 	if issue != "" {
-		_, e = tx.ExecContext(ctx, `INSERT INTO consignment_receipts(source_id,event_id,owner_id,resource_id,channel_id,native_id,request_id,kind,model,occurred_at,quota,unit,gross,issue) VALUES($1,NULL,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::numeric,$12::numeric,$13)`, source, v.Owner, v.ID, v.Channel, item.ID, item.Request, item.Type, item.Model, occurred, item.Quota, unit, gross, issue)
+		_, e = tx.ExecContext(ctx, `INSERT INTO consignment_receipts(source_id,event_id,owner_id,resource_id,channel_id,native_id,request_id,kind,model,occurred_at,quota,unit,gross,issue,task_key,task_adjustment) VALUES($1,NULL,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::numeric,$12::numeric,$13,$14,$15)`, source, v.Owner, v.ID, v.Channel, item.ID, item.Request, item.Type, item.Model, occurred, item.Quota, unit, gross, issue, taskKey, taskAdjustment)
 	} else {
-		_, e = tx.ExecContext(ctx, `INSERT INTO consignment_receipts(source_id,event_id,owner_id,resource_id,channel_id,native_id,request_id,kind,model,occurred_at,quota,unit,gross,rate,fee,net,issue) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::numeric,$13::numeric,$14::numeric,$15::numeric,$16::numeric,'')`, source, event, v.Owner, v.ID, v.Channel, item.ID, item.Request, item.Type, item.Model, occurred, item.Quota, unit, gross, rate, fee, net)
+		_, e = tx.ExecContext(ctx, `INSERT INTO consignment_receipts(source_id,event_id,owner_id,resource_id,channel_id,native_id,request_id,kind,model,occurred_at,quota,unit,gross,rate,fee,net,issue,task_key,task_adjustment) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::numeric,$13::numeric,$14::numeric,$15::numeric,$16::numeric,'',$17,$18)`, source, event, v.Owner, v.ID, v.Channel, item.ID, item.Request, item.Type, item.Model, occurred, item.Quota, unit, gross, rate, fee, net, taskKey, taskAdjustment)
 	}
 	return e
 }
@@ -289,11 +321,16 @@ func (a *app) syncReceiptTarget(ctx context.Context, v receiptTarget) error {
 		}
 		end = cursor.Add(end.Sub(cursor) / 2).Truncate(time.Second)
 	}
-	for _, items := range [][]sourceUsage{consume, refund} {
-		for _, item := range items {
-			if e = storeReceipt(ctx, tx, v, item, unit); e != nil {
-				return e
-			}
+	items := append(consume, refund...)
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].Created != items[j].Created {
+			return items[i].Created < items[j].Created
+		}
+		return items[i].ID < items[j].ID
+	})
+	for _, item := range items {
+		if e = storeReceipt(ctx, tx, v, item, unit); e != nil {
+			return e
 		}
 	}
 	if _, e = tx.ExecContext(ctx, "UPDATE consignment_sync SET cursor_at=$2,last_attempt=now(),last_success=now(),error='' WHERE resource_id=$1", v.ID, end); e != nil {

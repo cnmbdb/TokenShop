@@ -209,7 +209,9 @@ func TestSettlementAdmin(t *testing.T) {
 	ctx := context.Background()
 	target := receiptTarget{node: node{ID: 10, Owner: 2, Channel: 9, Provider: "openai"}}
 	bookedAt := time.Now().Add(-10 * time.Minute).Unix()
-	charge := sourceUsage{nativeUsageLog: nativeUsageLog{ID: 81, Type: 2, Channel: 9, Created: bookedAt, Quota: 50000000, Request: "order-81", Model: "gpt-test"}}
+	// Native rc.53 task submission has a public task_id; the later adjustment
+	// gets a different log request ID. Only the hashed identifier is stored.
+	charge := sourceUsage{nativeUsageLog: nativeUsageLog{ID: 81, Type: 2, Channel: 9, Created: bookedAt, Quota: 50000000, Request: "order-81", Model: "gpt-test"}, Other: `{"is_task":true,"task_id":"task_0123456789abcdefghijklmnopqrstuv","root_info":{"secret":"private-metadata"}}`}
 	book := func(item sourceUsage, wantErr bool) {
 		t.Helper()
 		tx, e := scoped.Begin()
@@ -243,20 +245,29 @@ func TestSettlementAdmin(t *testing.T) {
 	fresh := charge
 	fresh.ID = 82
 	fresh.Request = "order-82"
+	fresh.Other = ""
 	fresh.Created = time.Now().Add(-3 * time.Minute).Unix()
 	book(fresh, false)
 	refund := charge
 	refund.ID = 83
 	refund.Type = 6
+	refund.Request = "different-refund-request"
+	refund.Other = `{"task_id":"task_0123456789abcdefghijklmnopqrstuv","pre_consumed_quota":50000000,"actual_quota":40000000}`
 	refund.Created = fresh.Created
 	refund.Quota = 10000000
+	book(refund, false)
 	book(refund, false)
 	if e = scoped.QueryRow("SELECT gross::text,fee::text,net::text FROM consignment_receipts WHERE native_id=83").Scan(&gross, &fee, &net); e != nil || gross != "-20.000000" || fee != "-2.000000" || net != "-18.000000" {
 		t.Fatalf("refund did not use original fee: %s %s %s %v", gross, fee, net, e)
 	}
+	var taskNet string
+	if e = scoped.QueryRow("SELECT sum(amount)::text FROM supplier_earnings WHERE event_id IN (SELECT event_id FROM consignment_receipts WHERE native_id IN (81,83))").Scan(&taskNet); e != nil || taskNet != "72.000000" {
+		t.Fatalf("expected $72 after $20 refund from the original $100 sale: %s %v", taskNet, e)
+	}
 	unknown := refund
 	unknown.ID = 84
 	unknown.Request = "unmatched-refund"
+	unknown.Other = `{"task_id":"task_1123456789abcdefghijklmnopqrstuv","reason":"fixture"}`
 	book(unknown, false)
 	var issue string
 	var event sql.NullString
@@ -270,7 +281,34 @@ func TestSettlementAdmin(t *testing.T) {
 	if e = scoped.QueryRow("SELECT count(*) FROM supplier_earnings WHERE event_id LIKE 'newapi-sale:v1:%'").Scan(&entries); e != nil || entries != 3 {
 		t.Fatal("duplicate or ambiguous bookkeeping")
 	}
+	var taskKey string
+	if e = scoped.QueryRow("SELECT task_key FROM consignment_receipts WHERE native_id=81").Scan(&taskKey); e != nil || len(taskKey) != 64 {
+		t.Fatal("expected only opaque task hash", e)
+	}
+	// Positive asynchronous quota difference must inherit the original fee too.
+	adjustment := refund
+	adjustment.ID = 85
+	adjustment.Type = 2
+	adjustment.Request = "different-adjustment-request"
+	adjustment.Quota = 5000000
+	adjustment.Other = `{"task_id":"task_0123456789abcdefghijklmnopqrstuv","pre_consumed_quota":40000000,"actual_quota":45000000}`
+	book(adjustment, false)
+	book(adjustment, false)
+	if e = scoped.QueryRow("SELECT gross::text,fee::text,net::text FROM consignment_receipts WHERE native_id=85").Scan(&gross, &fee, &net); e != nil || gross != "10.000000" || fee != "1.000000" || net != "9.000000" {
+		t.Fatalf("async extra debit used wrong rate %s %s %s %v", gross, fee, net, e)
+	}
+	if e = scoped.QueryRow("SELECT sum(amount)::text FROM supplier_earnings WHERE event_id IN (SELECT event_id FROM consignment_receipts WHERE task_key=$1)", taskKey).Scan(&net); e != nil || net != "81.000000" {
+		t.Fatalf("incorrect task total %s %v", net, e)
+	}
 
+	directRefund := fresh
+	directRefund.ID = 86
+	directRefund.Type = 6
+	directRefund.Quota = 10000000
+	book(directRefund, false)
+	if e = scoped.QueryRow("SELECT net::text FROM consignment_receipts WHERE native_id=86").Scan(&net); e != nil || net != "-16.000000" {
+		t.Fatalf("same-request refund incorrectly reconciled: %s %v", net, e)
+	}
 	run("INSERT INTO supplier_resources(id,owner_id,name,group_id,status,provider,automatic,stage,channel_id,upstream_id,key_id,created_at) VALUES(12,2,'Worker QA',7,'paused','openai',true,'ready',12,19,20,now()-interval '20 minutes')")
 	targetWorker := receiptTarget{node: node{ID: 12, Owner: 2, Channel: 12, Provider: "openai"}, Created: time.Now().Add(-20 * time.Minute)}
 	if e = a.syncReceiptTarget(ctx, targetWorker); e != nil {
